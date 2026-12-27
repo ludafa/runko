@@ -74,6 +74,8 @@ x-node-env: &node-env
   #
   # **故意不透 `SANDBOX_PROVIDER`**：那是单进程开发的默认档，集群里让用户在弹窗里选。
   E2B_API_KEY: ${E2B_API_KEY:-}
+  E2B_API_URL: ${E2B_API_URL:-}
+  E2B_SANDBOX_URL: ${E2B_SANDBOX_URL:-}
   E2B_TEMPLATE: ${E2B_TEMPLATE:-}
   VERCEL_TOKEN: ${VERCEL_TOKEN:-}
   VERCEL_TEAM_ID: ${VERCEL_TEAM_ID:-}
