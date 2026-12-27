@@ -10,19 +10,19 @@ related: ["logic/engine/features/compaction.md", "logic/engine/tech/compaction.m
 ---
 # 上下文压缩（compaction）— 施工进展
 
-> 状态：方案已全面重写（2026-12-26）· 阶段：**C0（文档与术语）已就绪，待拍板后开工**。
+> 状态：已交付并通过独立审计（2026-12-27）· 阶段：**C0–C6 全部完成**（验收 #11 / #12 为确定性 ✅ / 真机跳过：`.env` 未配置模型 key；另留 3 项非阻塞遗留见文末变更记录）。
 > 相关：[功能手册](../features/compaction.md) · [技术方案](../tech/compaction.md)。
 > 前置依赖：[single-ledger](../../orchestration/plans/single-ledger.md)（已交付）· [suspend-resume](../../orchestration/plans/suspend-resume.md)（已交付）· [handover](../../orchestration/plans/handover.md)（已交付）。
 > 回填目标（C6）：[plans/core-sdk](./core-sdk.md) 变更记录 · [plans/verification](../../../misc/plans/verification.md) 用例 · [tech/chat-webapp](../../../ingress/tech/chat-webapp.md) 与 [features/chat-webapp](../../../ingress/features/chat-webapp.md) · [overview](../../../overview.md)。
 
-## 开工前待拍板的 4 件事
+## Q1–Q4 最终拍板
 
-| # | 问题 | 建议默认 | 影响面 |
+| # | 问题 | 最终拍板 | 影响面 |
 |---|---|---|---|
-| **Q1** | 首发范围：一次做完框架 + chat 应用，还是先交付框架内核（`core` + `agent`）再接应用？ | **分 PR 交付，同一批完成**：先合 `C1–C4`（核心引擎 + 轮编排），验收稳定后接着合 `C5`（chat 应用接入），避免单 PR 过大 | 拆单节奏与测试粒度；核心设计本身不受影响 |
-| **Q2** | 文件水合默认档位选 `"paths"`（轻量路径列表）还是 `"content"`（重读最近 5 文件并联动 `readState`）？ | **默认 `"paths"`**，同批实现 `"content"` 可选开关 | 默认值省 I/O、对远端云沙盒延迟友好；宿主按场景一键开启内容重注 |
-| **Q3** | 手动 `/compact <text>` 的产品语义：纯作摘要引导指令，还是「引导摘要 + 压完立即执行 `<text>`」？ | **API 拆清 `instructions` 与 `continueWith`**：前端输入裸 `/compact` 走压完即停；输入 `/compact <text>` 默认作为 `continueWith`（并同时透传为摘要重点引导） | 对齐 Antigravity 交互直觉，同时保留程序化 API 的精确控制能力 |
-| **Q4** | 可观测性事件接现有 `RuntimeHooks`/`Logger`，还是直接对齐待施工的 `observers`？ | **两步衔接**：`core` 侧通过 chunk 流发出 transient `data-compaction-status`；`agent` 侧先留最小钩子并使字段命名对齐 [可观测性技术方案](../../../architecture/tech/observability.md) | 不因等待 `observability` 工单而阻塞压缩功能交付 |
+| **Q1** | 首发范围：一次做完框架 + chat 应用，还是先交付框架内核（`core` + `agent`）再接应用？ | **一次贯通 C1–C6**：同批完成 `@runko/core`、`@runko/agent`、`apps/*`（chat 应用）、示例脚本 `examples/src/13-compaction.ts`、黑盒 E2E 与文档/changeset 回填 | 完整闭环一次验收，核心与接入层契约零错配 |
+| **Q2** | 文件水合默认档位选 `"paths"`（轻量路径列表）还是 `"content"`（重读最近 5 文件并联动 `readState`）？ | **默认 `"paths"`**，同时实现 `"content"` 预算内正文重注并联动 `readState`（同步刷新 `mtime`） | 默认值省 I/O、对远端云沙盒延迟友好；宿主按场景一键开启正文重注且后续 `edit-file` 不被 [read-before-write](../../../terms.md) 拒单 |
+| **Q3** | 手动 `/compact <text>` 的产品语义：纯作摘要引导指令，还是「引导摘要 + 压完立即执行 `<text>`」？ | **API 分离 `instructions` 与 `continueWith`**：前端裸 `/compact` 压完即停，`/compact <text>` 同时透传为 `instructions` 与 `continueWith`（压完即续）；HTTP wire 上 `CompactAck.continued` 收敛为布尔值（`true` 表示续跑轮已起轮），`@runko/agent` 内部 `CompactOutcome.continued` 保留 `EnqueueResult` | 对齐交互直觉并保持 HTTP 契约简洁与程序化 API 精确控制 |
+| **Q4** | 可观测性事件接现有 `RuntimeHooks`/`Logger`，还是直接对齐待施工的 `observers`？ | **两步衔接**：`@runko/core` 通过 chunk 流发出 transient `data-compaction-status`（`phase: "started" \| "completed" \| "failed" \| "aborted"`）；`@runko/agent` 新增 `onCompactionStarted` / `onCompactionCompleted` / `onCompactionFailed` 最小钩子，字段命名对齐 [可观测性技术方案](../../../architecture/tech/observability.md) | 不因等待 `observability` 工单而阻塞压缩功能交付 |
 
 ## 阶段状态与拆单依赖
 
@@ -30,13 +30,13 @@ related: ["logic/engine/features/compaction.md", "logic/engine/tech/compaction.m
 
 | 编号 | 目标 | 涉及包 / 目录 | 主要产出物 | 状态 |
 |---|---|---|---|---|
-| **C0** | 三份设计文档与术语更新 | `docs/` | 本三件套（features/tech/plans）+ `docs/terms.md` §七 | ✅ 已更新（待 review） |
-| **C1** | core 数据模型、投影推导与精准水位 | `@runko/core` | `CompactionMetadata`、`lastStepInputTokens`、`data-compaction-status`、`deriveActiveMessages`、`normalizeModelMessages`、单步真实水位与阈值计算 | 未开工 |
-| **C2** | core 摘要引擎、水合与 `session.compact()` | `@runko/core` | `keepRecentTokens` 切点选择、Fork 调用（`toolChoice: "none"` + 降级 + PTL 裁旧重试）、确定性水合（Plan/Skills/Files + `readState` 联动）、`session.compact()` | 未开工 |
-| **C3** | core `runTurn` 自动触发、溢出兜底与熔断 | `@runko/core` | `AgentDefinition.compaction`、step 边界自动压缩、`Reactive` 溢出兜底、3 次失败熔断与收敛防抖、`abort`/`handover`/`suspend` 守卫 | 未开工 |
-| **C4** | agent 轮编排接入与多宿主验证 | `@runko/agent` · `durable-object` | `TurnPreparation.compaction`、`buildResumeState` 读侧切片优化、`runtime.compact()`（归属抢占 + 守卫 + `continueWith`）、四档持久化与 DO 兼容性测试 | 未开工 |
-| **C5** | chat 应用全链路接入 | `apps/chat-shared` · `node-server` · `cloudflare-server` · `web` | `POST /api/chat/conversations/:id/compact`、kubb 重生成、前端 `/compact` 命令、压缩进度态与分隔卡片 | 未开工 |
-| **C6** | 真机 / e2e 验收与文档回填 | 全仓 · `docs/` | 缓存命中与长轮多步真机验证、UI 刷新回放 e2e、回填关联文档与 changeset | 未开工 |
+| **C0** | 三份设计文档与术语更新 | `docs/` | 三件套（`features` / `tech` / `plans`）+ `docs/terms.md` §七 | ✅ 已完成 |
+| **C1** | core 数据模型、投影推导与精准水位 | `@runko/core` | `CompactionMetadata`、`lastStepInputTokens`、`data-compaction-status`、`deriveActiveMessages`、`normalizeModelMessages`、单步真实水位与阈值计算 | ✅ 已完成 |
+| **C2** | core 摘要引擎、水合与 `session.compact()` | `@runko/core` | `keepRecentTokens` 切点选择、Fork 调用（`toolChoice: "none"` + 降级 + PTL 裁旧重试）、确定性水合（Plan/Skills/Files + `readState` 联动）、`session.compact()` | ✅ 已完成 |
+| **C3** | core `runTurn` 自动触发、溢出兜底与熔断 | `@runko/core` | `AgentDefinition.compaction`、step 边界自动压缩、`Reactive` 溢出兜底、3 次失败熔断与收敛防抖、`abort`/`handover`/`suspend` 守卫 | ✅ 已完成 |
+| **C4** | agent 轮编排接入与多宿主验证 | `@runko/agent` · `persist-sqlite` · `durable-object` | `TurnPreparation.compaction`、`buildResumeState` 读侧切片优化、`runtime.compact()`（归属抢占 + 守卫 + `continueWith`）、hooks 上报、SQLite 与 DO 零改表测试 | ✅ 已完成 |
+| **C5** | chat 应用全链路接入 | `apps/chat-shared` · `node-server` · `cloudflare-server` · `web` | `POST /api/chat/conversations/:id/compact`、OpenAPI 与 kubb 重生成、演示模型用量与摘要支持、前端 `/compact` 命令、压缩进度态与分隔卡片 | ✅ 已完成 |
+| **C6** | 端到端验收与文档回填 | 全仓 · `docs/` | `examples/src/13-compaction.ts`、服务端/前端黑盒 E2E、关联文档回填与 `.changeset/context-compaction.md`（#11/#12 确定性通过，真机因缺少模型 key 跳过） | ✅ 已完成 |
 
 ---
 
@@ -52,6 +52,8 @@ related: ["logic/engine/features/compaction.md", "logic/engine/tech/compaction.m
 3. `tokens.ts`：单步真实水位跟踪 + 改进字符估算（区分 ASCII 与非 ASCII/CJK、计入图片与 `system + tools` 不可缩减开销）+ `triggerTokens` 计算公式；修复 `loop.ts` 中 `contextCalibration` 分母提前包含本步工具输出的问题。
 
 **验收**：覆盖离线验收项 **1–5**。
+
+**交付文件**：`packages/core/src/state.ts`、`packages/core/src/compaction/types.ts`、`packages/core/src/compaction/projection.ts`、`packages/core/src/compaction/tokens.ts`、`packages/core/test/compaction/projection.test.ts`、`packages/core/test/compaction/tokens.test.ts`、`packages/core/test/events.test.ts`、`packages/core/test/helpers/runko-chunks.ts`。
 
 ---
 
@@ -69,6 +71,8 @@ related: ["logic/engine/features/compaction.md", "logic/engine/tech/compaction.m
 
 **验收**：覆盖离线验收项 **6、10**。
 
+**交付文件**：`packages/core/src/compaction/cut-point.ts`、`packages/core/src/compaction/summarize.ts`、`packages/core/src/compaction/rehydrate.ts`、`packages/core/src/session.ts`、`packages/core/src/index.ts`、`packages/core/test/compaction/cut-point.test.ts`、`packages/core/test/compaction/summarize.test.ts`、`packages/core/test/compaction/rehydrate.test.ts`。
+
 ---
 
 ### C3 · core `runTurn` 自动触发、溢出兜底与熔断
@@ -85,6 +89,8 @@ related: ["logic/engine/features/compaction.md", "logic/engine/tech/compaction.m
 
 **验收**：覆盖离线验收项 **7–9**，全量 `packages/core` 单测、typecheck 与 lint 通过。
 
+**交付文件**：`packages/core/src/agent.ts`、`packages/core/src/loop.ts`、`packages/core/src/session.ts`、`packages/core/test/compaction/integration.test.ts`。
+
 ---
 
 ### C4 · agent 轮编排接入与多宿主验证
@@ -99,7 +105,9 @@ related: ["logic/engine/features/compaction.md", "logic/engine/tech/compaction.m
 3. `AgentRuntime.compact(conversationId, opts?)`：走 `arbitration.acquire` + `TurnRegistry` 占位，拦截 `busy` / `held_by_other` / `awaiting_human` / `unfinished`，写入 compaction 消息并广播 `message` 帧；支持 `continueWith` 复用同一归属直接发起下一轮。
 4. 验证 `persist-sqlite` / `postgres` / `mysql` / `mongo` 与 `durable-object` 零改表通过。
 
-**验收**：覆盖多轮落盘与并发归属用例，`packages/agent` 与 `packages/durable-object` 测试全绿。
+**验收**：覆盖多轮落盘与并发归属用例，`packages/agent`、`packages/persist-sqlite` 与 `packages/durable-object`（真实 workerd）测试全绿；`persist-postgres` / `persist-mysql` / `persist-mongo` 本机未启真库跳过，源码与 DDL 确认零改动。
+
+**交付文件**：`packages/agent/src/prepare.ts`、`packages/agent/src/runtime.ts`、`packages/agent/src/runtime/compact.ts`、`packages/agent/src/runtime/context.ts`、`packages/agent/src/runtime/queue.ts`、`packages/agent/src/runtime/session-factory.ts`、`packages/agent/src/runtime/turn.ts`、`packages/agent/src/types.ts`、`packages/agent/test/compaction.test.ts`、`packages/persist-sqlite/test/compaction.test.ts`、`packages/durable-object/test/compaction.test.ts`。
 
 ---
 
@@ -114,6 +122,8 @@ related: ["logic/engine/features/compaction.md", "logic/engine/tech/compaction.m
 2. `apps/chat-shared/src/agent/model.ts` 与 `turn-assembly.ts` 为真模型（及可选测试开关）透传 `contextWindow` 与 `compaction` 配置。
 3. `apps/web`：输入框支持 `/compact` 与 `/compact <指令或后续要求>`；直播流消费 `data-compaction-status` 展示压缩进度与可随时停止；时间线依据 `metadata.compaction` 渲染「已自动/手动压缩上下文」分隔卡片（展示触发方式、前→后 token 估算、耗时、可展开摘要与附带的 `instructions`）。
 
+**交付文件**：`apps/chat-shared/src/agent/demo-model.ts`、`apps/chat-shared/src/agent/model.ts`、`apps/chat-shared/src/agent/turn-assembly.ts`、`apps/chat-shared/src/routes/chat.ts`、`apps/chat-shared/src/schemas/chat.ts`、`apps/cloudflare-server/src/backend.ts`、`apps/cloudflare-server/src/conversation-object.ts`、`apps/cloudflare-server/test/routes.test.ts`、`apps/node-server/openapi.yml`、`apps/node-server/test/routes/compact.test.ts`、`apps/web/src/features/chat/api.ts`、`apps/web/src/features/chat/components/compaction-card.tsx`、`apps/web/src/features/chat/components/message-entry.tsx`、`apps/web/src/features/chat/components/timeline-view.tsx`、`apps/web/src/features/chat/materialize.ts`、`apps/web/src/features/chat/schema.ts`、`apps/web/src/features/chat/use-chat-messages.ts`、`apps/web/src/pages/conversation.tsx`、`apps/web/src/gen/*`（kubb 重生成）、`apps/web/src/features/chat/__tests__/compaction.test.tsx`。
+
 ---
 
 ### C6 · 端到端验收与文档回填
@@ -125,25 +135,27 @@ related: ["logic/engine/features/compaction.md", "logic/engine/tech/compaction.m
 2. 回填 `docs/logic/engine/plans/core-sdk.md`、`docs/misc/plans/verification.md`、`docs/ingress/tech/chat-webapp.md`、`docs/ingress/features/chat-webapp.md` 与 `docs/overview.md`。
 3. 生成对应包的 `.changeset/*.md`。
 
+**交付文件**：`examples/src/13-compaction.ts`、`apps/node-server/test/e2e/compaction.e2e.test.ts`、`apps/web/src/features/chat/__tests__/compaction.e2e.test.tsx`、`.changeset/context-compaction.md`、`docs/logic/engine/plans/core-sdk.md`、`docs/misc/plans/verification.md`、`docs/ingress/features/chat-webapp.md`、`docs/ingress/tech/chat-webapp.md`、`docs/logic/engine/features/compaction.md`、`docs/logic/engine/tech/compaction.md`、`docs/logic/engine/plans/compaction.md`（注：`docs/overview.md` 本轮未改动）。
+
 ---
 
 ## 验收项矩阵
 
-| # | 名称 | 类型 | 做法 | 通过标准 |
+| # | 名称 | 类型 | 做法 | 实测结论与命令（2026-12-27） |
 |---|---|---|---|---|
-| 1 | 投影过滤与切点 | 离线单测 | 构造含 compaction 消息的 `RunkoUIMessage[]`，断言 `deriveActiveMessages` 输出 | 摘要在首；`upToMessageId`（含）之前被排除；保留尾巴与后续消息完整；顺序严格一致 |
-| 2 | 链式压缩 | 离线单测 | 账本含两条 compaction 消息（旧 `cp1` + 新 `cp2`） | 投影只认 `cp2`；`cp1` 不进模型上下文，但原样留在全量账本中 |
-| 3 | 转换与角色规整 | 离线单测 | 对 `[cp(user), u_next(user)]` 等场景过 `convertToModelMessages` + `normalizeModelMessages` | 相邻 `user` 正确合并；无 data 部件泄漏；工具调用与结果配对完整 |
-| 4 | 多步 turn 水位准确性 | 离线单测 | Mock 多步 `streamText`（5 步，每步 30k `inputTokens`） | `metadata.lastStepInputTokens` 为 ~30k（非累加 150k）；阈值判据以单步为准、不误触发 |
-| 5 | `buildResumeState` 切片对齐 | 离线单测 | 跨多轮落盘后经 `agent` 驱动继续对话 | 喂给 core 的历史按最新切点切片，收尾 `messagesToPersist` 不漏写、不重写旧消息 |
-| 6 | Fork 缓存保留与 PTL 重试 | 离线单测 | 校验 Fork `streamText` 入参；首次注入上下文超限错误 | Fork 保留原 `tools` 且设 `toolChoice: "none"`；PTL 时裁掉最旧消息重试并最终成功 |
-| 7 | `Reactive` 溢出兜底 | 离线单测 | 未达预设阈值时让某步返回 413/超限错误 | 自动回滚半成品占位消息、执行 `overflow` 压缩并重跑本步成功；每步至多触发 1 次 |
-| 8 | 熔断与不收敛防抖 | 离线单测 | ① 连续 3 次让 Fork 抛错；② 压缩后 `tokensAfter >= triggerTokens` | ① 第 3 次后熔断，不再调摘要模型；② 不收敛后暂停再次自动压缩直到新增量达标 |
-| 9 | 并发与状态守卫 | 离线单测 | 压缩中 `abort` / `handover`；`suspended` / `handed-over` 态调 `compact()`；本步含 `steer` | 中止后账本零新增 compaction 消息；悬空/待接手态拒绝压缩；本步 `steer` 保留在尾巴 |
-| 10 | 确定性水合联动 `readState` | 离线单测 | 先 `read-file` 再触发压缩（`"content"` 模式），随后模型直接 `edit-file` | 水合块含最新 `PlanStore`、已加载 skill 与文件内容；`edit-file` 直接成功不被 `read-before-write` 拒单 |
-| 11 | 单轮长任务续作 | 真机验证 | 用真实模型跑多步读取+修改任务跨过压缩阈值，追问进度与踩坑 | 自动触发压缩后成功续作并完成任务，不重复走已放弃的错误路径 |
-| 12 | 前缀缓存经济性 | 真机验证 | 观测 Fork 调用与压缩前后轮次的 `cachedInputTokens` | Fork 调用命中旧前缀缓存（`cachedInputTokens > 0`）；压缩后首轮冷写、次轮回暖 |
-| 13 | UI 回放与 `/compact` | e2e 验证 | 压缩后刷新页面；分别测 `/compact` 与 `/compact <任务>` | 时间线完整无丢失，分隔卡片区分 auto/manual 且可展开摘要；两种斜杠命令行为符合预期 |
+| 1 | 投影过滤与切点 | 离线单测 | 构造含 compaction 消息的 `RunkoUIMessage[]`，断言 `deriveActiveMessages` 输出 | ✅ `pnpm test`（`packages/core/test/compaction/projection.test.ts` 7 用例、`cut-point.test.ts` 5 用例全绿） |
+| 2 | 链式压缩 | 离线单测 | 账本含两条 compaction 消息（旧 `cp1` + 新 `cp2`） | ✅ `pnpm test`（`packages/core/test/compaction/projection.test.ts` 覆盖链式只认最新检查点且保留旧记录） |
+| 3 | 转换与角色规整 | 离线单测 | 对 `[cp(user), u_next(user)]` 等场景过 `convertToModelMessages` + `normalizeModelMessages` | ✅ `pnpm test`（`packages/core/test/compaction/projection.test.ts` 覆盖相邻 `user` 合并与非文本部件保留；`events.test.ts` 覆盖 `data-compaction-status`） |
+| 4 | 多步 turn 水位准确性 | 离线单测 | Mock 多步 `streamText`（5 步，每步 30k `inputTokens`） | ✅ `pnpm test`（`packages/core/test/compaction/tokens.test.ts` 6 用例、`integration.test.ts` 验证 `usage.inputTokens=150_000` 且 `lastStepInputTokens=30_000`） |
+| 5 | `buildResumeState` 切片对齐 | 离线单测 | 跨多轮落盘后经 `agent` 驱动继续对话 | ✅ `pnpm test`（`packages/agent/test/compaction.test.ts` 4 用例、`packages/persist-sqlite/test/compaction.test.ts` 1 用例、`pnpm --filter @runko/durable-object test` 6 文件 99 用例全绿） |
+| 6 | Fork 缓存保留与 PTL 重试 | 离线单测 | 校验 Fork `streamText` 入参；首次注入上下文超限错误 | ✅ `pnpm test`（`packages/core/test/compaction/summarize.test.ts` 4 用例验证 `toolChoice: "none"` 降级与 PTL 裁旧重试） |
+| 7 | `Reactive` 溢出兜底 | 离线单测 | 未达预设阈值时让某步返回 413/超限错误 | ✅ `pnpm test`（`packages/core/test/compaction/integration.test.ts` 验证 413 回滚半成品占位、触发 `overflow` 压缩并重跑成功） |
+| 8 | 熔断与不收敛防抖 | 离线单测 | ① 连续 3 次让 Fork 抛错；② 压缩后 `tokensAfter >= triggerTokens` | ✅ `pnpm test`（`packages/core/test/compaction/integration.test.ts` 验证连续 3 次失败熔断及不收敛防抖暂停） |
+| 9 | 并发与状态守卫 | 离线单测 | 压缩中 `abort` / `handover`；`suspended` / `handed-over` 态调 `compact()`；本步含 `steer` | ✅ `pnpm test`（`core/test/compaction/integration.test.ts`、`agent/test/compaction.test.ts`、`node-server` `compact.test.ts` 4 用例与 `compaction.e2e.test.ts` 覆盖 running/awaiting_human/unfinished/abort） |
+| 10 | 确定性水合联动 `readState` | 离线单测 | 先 `read-file` 再触发压缩（`"content"` 模式），随后模型直接 `edit-file` | ✅ `pnpm test`（`core/test/compaction/rehydrate.test.ts` 2 用例 + `integration.test.ts`）；`pnpm --filter @runko/examples example 13` 确定性段验证 `readState` 回填后 `edit-file` 直接生效 |
+| 11 | 单轮长任务续作 | 真机验证 | 用真实模型跑多步读取+修改任务跨过压缩阈值，追问进度与踩坑 | **确定性 ✅ / 真机跳过**：`.env` 未配置模型 key（`DEEPSEEK_API_BASE_URL` / `DEEPSEEK_API_TOKEN` / `AI_GATEWAY_API_KEY` / `RUNKO_MODEL` 均为空）；`pnpm --filter @runko/examples example 13` 确定性段通过（两次自动压缩 + 一次手动压缩，`readState` 水合后直接 `edit-file` 成功，账本 7 条 / 检查点 3 条），真实模型段干净 `exit 0` 跳过 |
+| 12 | 前缀缓存经济性 | 真机验证 | 观测 Fork 调用与压缩前后轮次的 `cachedInputTokens` | **确定性 ✅ / 真机跳过**：`.env` 未配置模型 key，无法实测远端 `cachedInputTokens`；离线单测已验证 Fork 保留 `system` + `tools` + 历史前缀与 `toolChoice: "none"` 缓存友好请求形状 |
+| 13 | UI 回放与 `/compact` | e2e 验证 | 压缩后刷新页面；分别测 `/compact` 与 `/compact <任务>` | ✅ `pnpm --filter @runko-chat/node-server test`（48 passed \| 4 skipped，625 passed \| 26 skipped；含 `compaction.e2e.test.ts` 11 用例、401/404/409/503/500 与回放）；`pnpm --filter @runko-chat/cloudflare-server test`（4 文件 36 用例，含 DO 手动压缩）；`NODE_OPTIONS=--no-experimental-webstorage pnpm --filter @runko-chat/web test`（31 文件 472 用例；含 `compaction.test.tsx` 6 用例与 `compaction.e2e.test.tsx` 7 用例） |
 
 ## 施工硬约束
 
@@ -158,5 +170,9 @@ related: ["logic/engine/features/compaction.md", "logic/engine/tech/compaction.m
 
 ## 变更记录
 
+- **2026-12-27**：C0–C6 全链路交付并通过独立验收审计（总判：**通过但有遗留**）。
+  - 全量验证管线 10/10 退出码 `0`：`pnpm -r build`、`pnpm -r typecheck`、`pnpm test`（17 包中 15 包跑通 113 文件 1,871 用例；`persist-postgres` / `persist-mysql` / `persist-mongo` 共 3 个真库文件因未启本地库跳过）、`pnpm --filter @runko/durable-object test`（6 文件 99 用例，真 workerd）、`pnpm --filter @runko-chat/node-server test`（48 passed \| 4 skipped，625 passed \| 26 skipped）、`pnpm --filter @runko-chat/cloudflare-server test`（D1 迁移最新 + 4 文件 36 用例，真 workerd）、`NODE_OPTIONS=--no-experimental-webstorage pnpm --filter @runko-chat/web test`（31 文件 472 用例）、`pnpm lint`（23 成员 + `check:doc-links` 845 文件 1,839 引用）、`pnpm docs:check && pnpm docs:build`（118 文档）、`pnpm --filter @runko/examples example 13`（确定性段通过，模型驱动段因无 key 跳过）。
+  - 合规审计：51 个新增/修改 TS/TSX 源文件与测试文件 AST 扫描零新增 `any`、零 `as <Type>` / `as unknown`、零 `!` 非空断言、零 `.skip` / `.only` / 裸 `waitForTimeout`、零历史注释与工单号；持久化与 DB 目录零 DDL 改动；`.changeset/context-compaction.md` 仅列 `@runko/core`、`@runko/agent`、`@runko/sdk`。
+  - 遗留观察项（非阻塞）：① `apps/web/src/features/chat/__tests__/compaction.e2e.test.tsx` 构造的 `data-compaction-status` 帧使用 `status: "running"`，而核心协议 schema 为 `phase: "started" | "completed" | "failed" | "aborted"`，`use-chat-messages.ts` 为此保留了非协议 `data.status` 兼容分支，建议后续对齐 E2E fixture 后移除；② 前端回放 E2E 未展开断言 `tool-bash` 卡片内 `BUILD_OK_SENTINEL`（服务端 E2E 已严格断言完整 `parts`）；③ `.env` 未配置模型 key，验收 #11/#12 的真实模型段与 `cachedInputTokens` 观测待后续补跑，以及 `persist-postgres`/`mysql`/`mongo` 真库测试与 `docs/overview.md` 索引同步待后续按需执行。
 - **2026-12-26**：参照 Claude Code、OpenAI Codex CLI 与 Google Antigravity 实践重写三件套方案（v2）与术语表 §七：将压缩核心从原 `node-server` 下沉至 `@runko/core` + `@runko/agent`；支持单轮 step 边界压缩与溢出兜底；用零改表的 `RunkoUIMessage` + `upToMessageId` 替代旧 `kind` 列 + `upToSeq`；修复多步 `usage.inputTokens` 累加水位缺陷；补入确定性[上下文水合](../../../terms.md)、PTL 裁旧重试、[压缩熔断](../../../terms.md)与多宿主守卫，并重拆 C0–C6 施工计划。
 - **2026-07-15**：从旧编号文档迁入 `features` / `tech` / `plans` 三视角结构（初稿，未开工）。

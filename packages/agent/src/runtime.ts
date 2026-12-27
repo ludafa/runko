@@ -30,6 +30,7 @@ import { HumanBridge } from "./runtime/human.js";
 import { appendInterruptedMarker, needsContinuation, pendingCallIdsAtLedgerEnd, readLedgerEnd } from "./runtime/interrupted-marker.js";
 import { settleOrphanedDecisionsSafely } from "./runtime/orphaned-decisions.js";
 import type { SubmittedDecision } from "./runtime/human.js";
+import { runCompact } from "./runtime/compact.js";
 import { advance, answerSuspended, enqueue as enqueueInput, publishQueue, startNextQueued, startTurn } from "./runtime/queue.js";
 import type { EnqueueOptions } from "./runtime/queue.js";
 import { TurnRegistry } from "./runtime/registry.js";
@@ -39,10 +40,12 @@ import { defaultSessionFactory } from "./runtime/session-factory.js";
 import type { SessionFactory } from "./runtime/session-factory.js";
 import type { StreamFanout } from "./stream.js";
 import type {
+  CompactOutcome,
   ConversationActivity,
   EnqueueResult,
   Frame,
   QueuedInput,
+  RuntimeCompactOptions,
   TurnInput,
 } from "./types.js";
 
@@ -232,6 +235,8 @@ export interface AgentRuntime {
   submitAnswer(conversationId: string, callId: string, answer: string, opts?: { decidedBy?: string }): Promise<boolean>;
   /** [停止](../../../docs/terms.md)进行中的那一轮 + 清空[待发队列](../../../docs/terms.md)。`false` = 没有轮可停。 */
   abort(conversationId: string, reason?: string): Promise<boolean>;
+  /** 手动触发上下文压缩（docs/logic/engine/tech/compaction.md §7.2）；可选 `continueWith` 复用归属续跑下一轮。 */
+  compact(conversationId: string, opts?: RuntimeCompactOptions): Promise<CompactOutcome>;
   /** 这个会话此刻在不在跑、谁在跑（多节点时接入层据 `holder` 转发）。 */
   getActivity(conversationId: string): Promise<ConversationActivity>;
   listQueue(conversationId: string): Promise<QueuedInput[]>;
@@ -581,6 +586,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
       const turn = registry.get(conversationId);
       const localActive = turn !== undefined;
       const draft = turn === undefined ? [] : [...turn.draft];
+      const compacting = turn?.compacting;
       // **只丢 chunk 与快照帧，`message` 帧必须留下。**
       // - `chunk`：要么已经在草稿快照里（重复发无害），要么是纯增量（`text-delta`
       //   之类，脱离顺序重放反而会写坏）。
@@ -604,6 +610,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
       buffer.length = 0;
 
       for (const chunk of draft) {yield { kind: "chunk", chunk };}
+      if (compacting !== undefined) {yield { kind: "chunk", chunk: compacting };}
       if (kicked) {
         yield { kind: "reconnect" };
         return;
@@ -909,6 +916,10 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
 
       await abortTurn(current, reason);
       return true;
+    },
+
+    compact(conversationId, opts) {
+      return runCompact(ctx, conversationId, opts);
     },
 
     async getActivity(conversationId) {

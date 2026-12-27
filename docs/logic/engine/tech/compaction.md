@@ -10,7 +10,7 @@ related: ["logic/engine/features/compaction.md", "logic/engine/plans/compaction.
 ---
 # 上下文压缩（compaction）— 技术方案
 
-> 状态：技术方案 v2（2026-12-26 重写，待 review）。
+> 状态：已交付（2026-12-27）。
 > 相关：[功能手册](../features/compaction.md) · [施工进展](../plans/compaction.md)。
 > 依赖：[core-sdk](./core-sdk.md) · [single-ledger](../../orchestration/tech/single-ledger.md) · [suspend-resume](../../orchestration/tech/suspend-resume.md) · [handover](../../orchestration/tech/handover.md) · [persistence](../../../host/contract/tech/persistence.md)。
 > 术语：正文首次出现的术语链到 [terms.md](../../../terms.md)。
@@ -377,7 +377,7 @@ export interface CompactionConfig {
   - `{ status: "rejected"; reason: "busy" | "shutting_down" | "held_by_other" | "awaiting_human" | "unfinished"; holder?: string }`
   - `{ status: "failed"; message: string }`（摘要调用失败或被停止，账本未改动）
 - **可观测性**：在对齐 [可观测性技术方案](../../../architecture/tech/observability.md) 时新增 `compaction.started`、`compaction.completed`、`compaction.failed` 事件；在直播流上通过 transient `data-compaction-status` 帧实时推给前端。
-- **chat 应用端点**：`apps/chat-shared/src/routes/chat.ts` 新增 `POST /api/chat/conversations/:id/compact`，校验入参 `{ instructions?: string, continueWith?: string }`，挂接与消息路由一致的 `holderGate` 转发，收到 `rejected(busy | awaiting_human | unfinished)` 返回 409，`held_by_other` 走既有重试/转发语义。
+- **chat 应用端点**：`apps/chat-shared/src/routes/chat.ts` 新增 `POST /api/chat/conversations/:id/compact`，校验入参 `{ instructions?: string, continueWith?: string }`，挂接与消息路由一致的 `holderGate` 转发。成功响应 `CompactAck` 为 `{ ok: true, status: "compacted" | "skipped", reason?, tokensBefore?, tokensAfter?, summarizedMessageCount?, durationMs?, continued?: boolean }`（内部 `@runko/agent` 的 `CompactOutcome.continued` 保留 `EnqueueResult`，HTTP wire 上收敛为 `continued: true` 布尔值表示续跑轮已起轮）；收到 `rejected(busy | awaiting_human | unfinished)` 返回 409，`shutting_down` 或 `held_by_other` 返回 503 并带 `Retry-After: 1`，摘要失败或中止返回 500。
 
 ## 已知限制
 

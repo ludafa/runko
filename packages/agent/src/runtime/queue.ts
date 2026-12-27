@@ -121,7 +121,7 @@ export async function startTurn(ctx: RuntimeContext, conversationId: string, inp
  * 起轮占位之后又决定不起了：撤登记、还归属。**撤登记必须在还归属之前**，理由同收尾第③步。
  * 还归属失败只记一行——占着的归属会随租约过期自己放掉，不值得为它把调用方打挂。
  */
-async function backOut(ctx: RuntimeContext, turn: ActiveTurn): Promise<void> {
+export async function backOut(ctx: RuntimeContext, turn: ActiveTurn): Promise<void> {
   ctx.registry.delete(turn);
   try {
     await turn.grant.release();
@@ -175,7 +175,7 @@ async function backOutWaiting(ctx: RuntimeContext, turn: ActiveTurn): Promise<vo
 /**
  * 驱动 + 全部收尾。**收尾的顺序是硬要求**，每一步的理由见行内注释。
  */
-async function runToCompletion(ctx: RuntimeContext, turn: ActiveTurn): Promise<void> {
+export async function runToCompletion(ctx: RuntimeContext, turn: ActiveTurn): Promise<void> {
   const { conversationId } = turn;
   let status: Awaited<ReturnType<typeof driveTurn>>["status"] = "crashed";
   // **先替上一轮收尾，再开这一轮。** 必须在读账本之前：标记要排在这一轮的用户消息前面，
@@ -390,7 +390,7 @@ async function chainNextQueued(ctx: RuntimeContext, turn: ActiveTurn, status: Tu
  * 不划算。取号被拒（`lost_ownership`）说明刚抢到就又丢了——那时 `grant.signal` 已经 abort，
  * `driveTurn` 一开头就会发现并走中断收尾（它挂监听之后会补查一次「是不是已经丢了」）。
  */
-async function settleDisplacedTurn(ctx: RuntimeContext, turn: ActiveTurn): Promise<void> {
+export async function settleDisplacedTurn(ctx: RuntimeContext, turn: ActiveTurn): Promise<void> {
   const { conversationId } = turn;
   try {
     // 裁决表那一半：上一个持有者要是正在内存里等人，那一行再也不会有人结清了。它失败不能挡住下面补标记。

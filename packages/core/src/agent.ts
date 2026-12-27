@@ -4,8 +4,21 @@
  * docs/logic/engine/tech/builtin-tools.md §3）。
  */
 import type { LanguageModel } from "ai";
+import type { CompactionConfig } from "./compaction/types.js";
 import type { Tool } from "./types.js";
 import type { Skill } from "./skill.js";
+
+export type {
+  CompactionConfig,
+  CompactionEvent,
+  CompactionRehydrateConfig,
+  CompactionResult,
+  CompactionStrategy,
+  CompactionStrategyInput,
+  CompactionStrategyOutput,
+  CompactionTrigger,
+  CompactOptions,
+} from "./compaction/types.js";
 
 /**
  * 内置工具名联合（docs/logic/engine/tech/builtin-tools.md §3）：九个默认全开、可经
@@ -47,12 +60,12 @@ export interface AgentDefinition {
   maxTurnsPerRun?: number;
   maxOutputTokens?: number;
   /**
-   * v1 显式上下文上限（§4.8"上下文管理"，P4-2 施工回填——spec 原文只描述行为
-   * 未点名承载字段）：估算 token 数（字符数/4 起步，每步 usage 回填校准，见
-   * `loop.ts`）超过此值即 `turn.failed`/`context_overflow`。未设置则不做检查
-   * （opt-in，与 `maxTurnsPerRun` 不同，这里没有隐式默认值）。
+   * v1 显式上下文上限（§4.8"上下文管理"）：估算 token 数超过此值即
+   * `turn.failed`/`context_overflow`。未设置则不做检查。
    */
   maxContextTokens?: number;
+  /** 上下文压缩配置（docs/logic/engine/tech/compaction.md §7.1）；未配时零隐式行为。 */
+  compaction?: CompactionConfig;
 }
 
 /** 恒等函数：价值在类型推导与将来扩展位，不做任何运行时校验/拷贝。 */

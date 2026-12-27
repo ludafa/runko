@@ -11,6 +11,7 @@ import type {
   AgentDefinition,
   ApprovalPolicy,
   ApprovalReviewer,
+  CompactionEvent,
   RunkoChunk,
   RunkoMessageMetadata,
   RunkoUIMessage,
@@ -20,7 +21,7 @@ import type {
   Tool,
   TurnResult,
 } from "@runko/core";
-import { sessionStateSchema } from "@runko/core";
+import { deriveActiveMessages, sessionStateSchema } from "@runko/core";
 
 import { describeError } from "../logger.js";
 import type { LedgerEntry } from "../persistence.js";
@@ -77,7 +78,10 @@ export function buildResumeState(conversationId: string, entries: readonly Ledge
   // 本包写的收尾标记都带一个 `step-start` 部件，自己不产出这种行。但库里可能已经有别处写下的
   // 这种行，滤掉它们，那些会话才能自愈。丢掉也不损失什么：
   // 空 parts 的那条只承载 metadata，模型上下文里本来就看不到它。
-  const messages = foldById(entries).filter((message) => message.parts.length > 0);
+  const folded = foldById(entries).filter((message) => message.parts.length > 0);
+  // 读侧按最新 compaction 检查点切片，避免长会话起轮反复校验全量旧历史；
+  // turn 与 createdAt 仍基于全量 entries 计算。
+  const messages = deriveActiveMessages(folded);
   const turn = entries.reduce((max, entry) => Math.max(max, entry.message.metadata?.turn ?? 0), 0);
   const createdAt = entries[0]?.ts ?? Date.now();
   // 复用 core 自己导出的 schema——这是反序列化边界（行可能来自 DB 的 JSON 列），
@@ -472,10 +476,14 @@ async function consumeStream(
   // 正常收尾与「生成器抛了」两条路都要落盘，但**只能落一次**——标记在 await 之前就置上，
   // 这样 `finalize` 自己抛的时候 catch 分支也不会再跑一遍。
   let finalized = false;
+  let flushedCount = 0;
   const finalizeOnce = async (): Promise<FinalizeOutcome> => {
     if (finalized) {return "complete";}
     finalized = true;
-    return await finalize(ctx, turn, session, opts, publish);
+    turn.compacting = undefined;
+    const flushed = await finalize(ctx, turn, session, opts, publish, flushedCount);
+    flushedCount = flushed.flushed;
+    return flushed.outcome;
   };
 
   try {
@@ -487,6 +495,23 @@ async function consumeStream(
       if (chunk.type === "message-metadata") {
         lastMetadata = chunk.messageMetadata;
         heldMetadata = chunk.messageMetadata;
+        step = await generator.next();
+        continue;
+      }
+      if (chunk.type === "data-compaction-status") {
+        if (chunk.data.phase === "started") {
+          turn.compacting = chunk;
+          publish({ kind: "chunk", chunk });
+        } else {
+          turn.compacting = undefined;
+          // 自动压缩完成时立刻落盘并广播检查点（先于后续 step 与 completed 帧），
+          // 保证直播时间线位置与刷新回放的真实 seq 顺序一致。
+          if (chunk.data.phase === "completed" && !turn.aborted && !turn.grant.signal.aborted) {
+            const flushed = await finalize(ctx, turn, session, opts, publish, flushedCount);
+            flushedCount = flushed.flushed;
+          }
+          publish({ kind: "chunk", chunk });
+        }
         step = await generator.next();
         continue;
       }
@@ -560,7 +585,8 @@ async function finalize(
   session: DrivenSession,
   opts: Pick<ConsumeOptions, "priorMessageCount" | "baselineLast">,
   publish: (frame: Frame) => void,
-): Promise<FinalizeOutcome> {
+  alreadyFlushed: number,
+): Promise<{ outcome: FinalizeOutcome; flushed: number }> {
   turn.draft.length = 0;
 
   let state: SessionState;
@@ -571,16 +597,17 @@ async function finalize(
       conversationId: turn.conversationId,
       error: describeError(error),
     });
-    return "incomplete";
+    return { outcome: "incomplete", flushed: alreadyFlushed };
   }
 
   const newMessages = messagesToPersist(turn, state.messages, opts);
   // core 按先进先出注入插话，数一下进了账本的有几条，剩下的在收尾时转进待发队列（见 `queue.ts` 的 `shouldRequeueSteers`）。
   turn.steersDelivered = newMessages.filter((message) => message.role === "user" && message.metadata?.steered === true).length;
+  const pending = newMessages.slice(alreadyFlushed);
   const written: Frame[] = [];
   let outcome: FinalizeOutcome = "complete";
   try {
-    for (const message of newMessages) {
+    for (const message of pending) {
       const allocated = await turn.grant.nextSeq();
       if (!allocated.ok) {
         ctx.logger.error(LOG_SCOPE, "lost ownership mid-finalize; stopping here", { conversationId: turn.conversationId });
@@ -619,7 +646,7 @@ async function finalize(
     messageCount: written.length,
     outcome,
   });
-  return outcome;
+  return { outcome, flushed: alreadyFlushed + written.length };
 }
 
 /**
@@ -697,8 +724,8 @@ function canonicalJson(value: unknown): string {
   return JSON.stringify(value) ?? "null";
 }
 
-/** `agent` 定义 + 这一轮的覆盖项（模型/指令/skills/工具）。 */
-function buildAgentDefinition(ctx: RuntimeContext, turn: ActiveTurn, preparation: TurnPreparation): AgentDefinition {
+/** `agent` 定义 + 这一轮的覆盖项（模型/指令/skills/工具/压缩配置）。 */
+export function buildAgentDefinition(ctx: RuntimeContext, turn: ActiveTurn, preparation: TurnPreparation): AgentDefinition {
   // 顺序即优先级：内置 `ask-user` 垫底，`agent.tools` 覆盖它，这一轮的 `preparation.tools`
   // 再覆盖前两者——宿主永远能用同名工具换掉框架给的那个。
   const tools: Record<string, Tool> = {
@@ -713,11 +740,44 @@ function buildAgentDefinition(ctx: RuntimeContext, turn: ActiveTurn, preparation
     ...(preparation.model !== undefined ? { model: preparation.model } : {}),
     ...(preparation.instructions !== undefined ? { instructions: preparation.instructions } : {}),
     ...(preparation.skills !== undefined ? { skills: preparation.skills } : {}),
+    ...(preparation.compaction !== undefined ? { compaction: preparation.compaction } : {}),
     tools,
   };
 }
 
-function buildSessionOptions(
+export function forwardCompactionEvent(ctx: RuntimeContext, conversationId: string, event: CompactionEvent): void {
+  notifyHook(ctx, () => {
+    if (event.phase === "started") {
+      ctx.hooks.onCompactionStarted?.({
+        conversationId,
+        compactionId: event.compactionId,
+        trigger: event.trigger,
+        ...(event.tokensBefore !== undefined ? { tokensBefore: event.tokensBefore } : {}),
+      });
+    } else if (event.phase === "completed") {
+      ctx.hooks.onCompactionCompleted?.({
+        conversationId,
+        compactionId: event.compactionId,
+        trigger: event.trigger,
+        ...(event.tokensBefore !== undefined ? { tokensBefore: event.tokensBefore } : {}),
+        ...(event.tokensAfter !== undefined ? { tokensAfter: event.tokensAfter } : {}),
+        ...(event.summarizedMessageCount !== undefined ? { summarizedMessageCount: event.summarizedMessageCount } : {}),
+        ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
+      });
+    } else {
+      ctx.hooks.onCompactionFailed?.({
+        conversationId,
+        compactionId: event.compactionId,
+        trigger: event.trigger,
+        ...(event.tokensBefore !== undefined ? { tokensBefore: event.tokensBefore } : {}),
+        ...(event.message !== undefined ? { message: event.message } : {}),
+        ...(event.circuitBreakerTripped !== undefined ? { circuitBreakerTripped: event.circuitBreakerTripped } : {}),
+      });
+    }
+  });
+}
+
+export function buildSessionOptions(
   ctx: RuntimeContext,
   turn: ActiveTurn,
   preparation: TurnPreparation,
@@ -746,10 +806,13 @@ function buildSessionOptions(
     ...(preparation.instructionsAppend !== undefined ? { instructions: { append: preparation.instructionsAppend } } : {}),
     ...(preparation.telemetry !== undefined ? { telemetry: preparation.telemetry } : {}),
     ...(ctx.toolTimeoutMs !== undefined ? { toolTimeoutMs: ctx.toolTimeoutMs } : {}),
+    onCompactionEvent: (event) => {
+      forwardCompactionEvent(ctx, turn.conversationId, event);
+    },
   };
 }
 
-async function runDispose(ctx: RuntimeContext, preparation: TurnPreparation, conversationId: string): Promise<void> {
+export async function runDispose(ctx: RuntimeContext, preparation: TurnPreparation, conversationId: string): Promise<void> {
   if (preparation.dispose === undefined) {return;}
   try {
     await preparation.dispose();

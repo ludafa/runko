@@ -47,6 +47,32 @@ export interface RuntimeHooks {
    * 要用的东西存下来——比如进程内的沙盒存一份快照；放手之后接手节点随时可能开始读。抛错或超时只记日志，照常放手。
    */
   onHandOff?: (event: { conversationId: string }) => void | Promise<void>;
+  /** 压缩开始（字段对齐 docs/architecture/tech/observability.md）。 */
+  onCompactionStarted?: (event: {
+    conversationId: string;
+    compactionId: string;
+    trigger: "auto" | "manual" | "overflow";
+    tokensBefore?: number;
+  }) => void;
+  /** 压缩完成并写入账本。 */
+  onCompactionCompleted?: (event: {
+    conversationId: string;
+    compactionId: string;
+    trigger: "auto" | "manual" | "overflow";
+    tokensBefore?: number;
+    tokensAfter?: number;
+    summarizedMessageCount?: number;
+    durationMs?: number;
+  }) => void;
+  /** 压缩失败（账本未改动）。 */
+  onCompactionFailed?: (event: {
+    conversationId: string;
+    compactionId: string;
+    trigger: "auto" | "manual" | "overflow";
+    tokensBefore?: number;
+    message?: string;
+    circuitBreakerTripped?: boolean;
+  }) => void;
 }
 
 /**

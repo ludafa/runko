@@ -10,7 +10,7 @@ related: ["logic/engine/tech/compaction.md", "logic/engine/plans/compaction.md",
 ---
 # 上下文压缩（compaction）— 使用手册
 
-> 状态：方案已更新（2026-12-26），待开工。
+> 状态：已交付（2026-12-27）。
 > 相关：[技术方案](../tech/compaction.md) · [施工进展](../plans/compaction.md)。
 > 依赖/延续：[core-sdk](./core-sdk.md)（上下文管理与 `maxContextTokens` 兜底）· [single-ledger](../../orchestration/features/single-ledger.md)（[UIMessage](../../../terms.md) 单账本）· [suspend-resume](../../orchestration/features/suspend-resume.md)（[挂起](../../../terms.md)态保护）· [handover](../../orchestration/features/handover.md)（[交权](../../../terms.md)中断保护）。
 > 术语：正文首次出现的术语链到 [terms.md](../../../terms.md)；本文不自建术语块。
@@ -161,7 +161,19 @@ await session.compact({ instructions: "保留所有数据库迁移脚本路径" 
 - **不做历史检索工具（`search-history`）**：让模型自己反查被压掉的旧消息，留作独立扩展评估。
 - **归后续期（v2 观察项）**：缓存自然过期后的[微压缩](../../../terms.md)、大工具输出前置[外化](../../../terms.md)、后台推测性预压、OpenAI `/responses/compact` 与 Anthropic 服务端原生压缩插件。
 
-## 7. 成功标准
+## 7. 验收场景（用户视角）
+
+| 场景 | 用户操作 | 界面 / 公开接口应看到 |
+|---|---|---|
+| 自动压缩进度与落卡 | 在单轮多步或长会话中触发自动压缩 | 直播流出现「正在压缩上下文…」紧凑进度提示；完成后时间线出现「已自动压缩上下文」分隔卡片，显示覆盖条数、前→后估算 token 与耗时，点击可展开完整摘要 |
+| 裸 `/compact`（压完即停） | 会话已有对话且空闲时输入 `/compact` | 零额外 agent 回复；返回 `status: "compacted"`；时间线追加「已手动压缩上下文」分隔卡片，刷新后仍在 |
+| 空会话 `/compact` | 在尚无对话的空会话输入 `/compact` | 零模型调用；返回 `status: "skipped"`（`reason: "nothing_to_compact"`）；界面提示「暂无可压缩的对话」 |
+| `/compact <任务>`（压完即续） | 会话已有对话且空闲时输入 `/compact 保留关键结论，继续执行下一步` | 返回 `status: "compacted"` 且 `continued` 已起轮；摘要保留指令重点，紧接着自动开启下一轮执行该指令并流式输出 |
+| 并发与状态守卫（409） | 在一轮运行中、等待审批/提问的挂起态，或交权待接手态调用 `POST /api/chat/conversations/:id/compact`（或发送 `/compact`） | 接口返回 HTTP **409**，不写入任何压缩记录；界面提示稍后再试，不破坏当前轮或悬空调用 |
+| 压缩中点停止零污染 | 压缩进行中点击停止按钮（或调用 `abort`） | 摘要调用立刻中止、不写入任何压缩检查点，历史与压缩前完全一致 |
+| 刷新回放历史完整 | 压缩完成后刷新页面或断线重连 | 压缩前的全部用户消息、工具调用与输出逐条完整保留，分隔卡片准确定位并可展开查看摘要 |
+
+## 8. 成功标准
 
 1. **单轮长任务不断**：连续调用数十次 `read-file` 与 `bash` 超过 80% 窗口的单轮任务，能在中途自动压缩并完整收尾，不撞墙中断。
 2. **压缩后续作不丢线**：压缩后追问当前进度、文件路径与先前踩过的坑，模型能依据摘要与水合信息准确接着改文件（无需因 `read-before-write` 卡死或重踩放弃过的方案）。

@@ -79,6 +79,8 @@ export interface ActiveTurn {
   abortReason: string | undefined;
   /** [进行中草稿](../../../../docs/terms.md)：本轮至今的全部耐久 chunk，按到达顺序。这一轮结束时随它一起丢掉。 */
   draft: RunkoChunk[];
+  /** 进行中的瞬态上下文压缩状态帧（`phase: "started"`），供晚连订阅者补齐进度提示。 */
+  compacting: RunkoChunk | undefined;
   /** 绑到这一轮自己的 `session.steer`；`preparing` 阶段是 `undefined`（还没有 session 可绑）。 */
   steer: ((input: string) => boolean) | undefined;
   /**
@@ -208,6 +210,7 @@ export function createActiveTurn(opts: {
     aborted: false,
     abortReason: undefined,
     draft: [],
+    compacting: undefined,
     steer: undefined,
     steered: [],
     steersDelivered: 0,

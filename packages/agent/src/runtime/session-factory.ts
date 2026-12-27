@@ -15,6 +15,8 @@ import type {
   AgentDefinition,
   CallOutcome,
   BuiltinToolName,
+  CompactionResult,
+  CompactOptions,
   DerivedDataCollector,
   RunkoChunk,
   SessionOptions,
@@ -58,6 +60,8 @@ export interface DrivenSession {
    * 没有它的 session 遇到接着跑的那一轮以一个明确的错误收尾。
    */
   continueTurn?(opts?: DrivenTurnOptions): AsyncGenerator<RunkoChunk, TurnResult>;
+  /** 手动触发上下文压缩（core 的 `Session.compact`）。可选，兼容既有假 session 夹具。 */
+  compact?(opts?: CompactOptions): Promise<CompactionResult>;
 }
 
 export type SessionFactory = (

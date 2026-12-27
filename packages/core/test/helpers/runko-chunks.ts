@@ -211,6 +211,8 @@ export function fingerprintChunk(chunk: RunkoChunk): string {
       return `data-tool-progress:${chunk.data.text}:transient=${String(chunk.transient)}`;
     case "data-tool-timing":
       return `data-tool-timing:settled=${String(chunk.data.completedAt !== undefined)}`;
+    case "data-compaction-status":
+      return `data-compaction-status:${chunk.data.phase}:${chunk.data.trigger}:transient=${String(chunk.transient)}`;
     case "start-step":
       return "start-step";
     case "finish-step":

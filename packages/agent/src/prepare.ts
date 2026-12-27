@@ -16,6 +16,7 @@
  */
 import type {
   ApprovalPolicy,
+  CompactionConfig,
   RunkoExec,
   RunkoFS,
   Skill,
@@ -42,6 +43,8 @@ export interface PrepareTurnContext {
    * `input.text` 是空串。宿主一般不需要区别对待。
    */
   continuation?: true;
+  /** 有它 = 本次装配是给手动 `/compact` 压缩检查点用的。 */
+  compaction?: true;
   /** 这一轮的轮号（1-based，从账本推的）。 */
   turnNumber: number;
   /**
@@ -80,6 +83,8 @@ export interface TurnPreparation {
    */
   onApproval?: ApprovalPolicy;
   telemetry?: SessionTelemetry;
+  /** 覆盖 `agent.compaction`（按轮切模型时同步窗口大小或策略）。 */
+  compaction?: CompactionConfig;
   /**
    * 真正喂给模型的文本，缺省即 `input.text`。
    *

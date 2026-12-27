@@ -53,6 +53,30 @@ const runkoErrorMetadataSchema = z.object({
  * 挂起那一轮的收尾 metadata 里同时带 `suspended`（哪几次调用还悬着），恢复
  * 就是拿着其中一个 callId 走 `settleAndRun`。
  */
+export interface CompactionMetadata {
+  /** 切点：此 message.id（含）之前的全部历史消息已被本摘要替代 */
+  upToMessageId: string;
+  trigger: "auto" | "manual" | "overflow";
+  instructions?: string;
+  summarizedMessageCount: number;
+  tokensBefore: number;
+  tokensAfter: number;
+  durationMs: number;
+  /** 预留给 OpenAI /responses/compact 等不透明 provider 状态载体 */
+  providerState?: JsonValue;
+}
+
+const compactionMetadataSchema: z.ZodType<CompactionMetadata> = z.object({
+  upToMessageId: z.string(),
+  trigger: z.enum(["auto", "manual", "overflow"]),
+  instructions: z.string().optional(),
+  summarizedMessageCount: z.number().int().nonnegative(),
+  tokensBefore: z.number().nonnegative(),
+  tokensAfter: z.number().nonnegative(),
+  durationMs: z.number().nonnegative(),
+  providerState: jsonValueSchema.optional(),
+});
+
 export interface RunkoMessageMetadata {
   turn?: number;
   usage?: Usage;
@@ -86,6 +110,10 @@ export interface RunkoMessageMetadata {
    * 这些调用在账本里是悬空的，由接手的一方拿到结果后用 `settleAndRun` 结清。
    */
   handedOver?: { callIds: string[] };
+  /** 存在即表明本条是 compaction 检查点（docs/logic/engine/tech/compaction.md §2）。 */
+  compaction?: CompactionMetadata;
+  /** 本轮最后一步单次模型调用的真实 inputTokens（不累加多步），供跨轮精确恢复上下文水位。 */
+  lastStepInputTokens?: number;
 }
 
 export const runkoMessageMetadataSchema: z.ZodType<RunkoMessageMetadata> = z.object({
@@ -98,6 +126,8 @@ export const runkoMessageMetadataSchema: z.ZodType<RunkoMessageMetadata> = z.obj
   steered: z.boolean().optional(),
   suspended: z.object({ callIds: z.array(z.string()), reason: z.string().optional() }).optional(),
   handedOver: z.object({ callIds: z.array(z.string()) }).optional(),
+  compaction: compactionMetadataSchema.optional(),
+  lastStepInputTokens: z.number().nonnegative().optional(),
 });
 
 // ============================================================================
@@ -155,6 +185,17 @@ const toolTimingDataSchema = z.object({
 });
 export type ToolTimingData = z.infer<typeof toolTimingDataSchema>;
 
+/** transient 压缩进度 data 部件：只直播、不落账本（docs/logic/engine/tech/compaction.md §2）。 */
+const compactionStatusDataSchema = z.object({
+  compactionId: z.string(),
+  phase: z.enum(["started", "completed", "failed", "aborted"]),
+  trigger: z.enum(["auto", "manual", "overflow"]),
+  tokensBefore: z.number().optional(),
+  tokensAfter: z.number().optional(),
+  durationMs: z.number().optional(),
+});
+export type CompactionStatusData = z.infer<typeof compactionStatusDataSchema>;
+
 /**
  * `type`（非 `interface`）是刻意的：ai 的 `UIDataTypes`（`Record<string,
  * unknown>`）约束要求实参结构性地满足"带字符串索引签名"——`interface` 声明
@@ -168,6 +209,7 @@ export type RunkoDataParts = {
   error: ErrorData;
   "tool-progress": ToolProgressData;
   "tool-timing": ToolTimingData;
+  "compaction-status": CompactionStatusData;
 };
 
 /** `validateUIMessages()`/`safeValidateUIMessages()` 的 `dataSchemas`——按 data 部件名索引。 */
@@ -177,6 +219,7 @@ export const runkoDataPartSchemas: { [NAME in keyof RunkoDataParts & string]: z.
   error: errorDataSchema,
   "tool-progress": toolProgressDataSchema,
   "tool-timing": toolTimingDataSchema,
+  "compaction-status": compactionStatusDataSchema,
 };
 
 // ============================================================================

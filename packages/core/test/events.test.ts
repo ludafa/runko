@@ -67,6 +67,8 @@ function describeChunk(chunk: RunkoChunk): string {
       return `data-tool-progress:${chunk.data.toolCallId}:${chunk.data.text}:transient=${String(chunk.transient)}`;
     case "data-tool-timing":
       return `data-tool-timing:${chunk.data.toolCallId}:${String(chunk.data.completedAt !== undefined)}`;
+    case "data-compaction-status":
+      return `data-compaction-status:${chunk.data.compactionId}:${chunk.data.phase}:${chunk.data.trigger}:transient=${String(chunk.transient)}`;
     case "start-step":
       return "start-step";
     case "finish-step":
@@ -118,6 +120,12 @@ describe("RunkoChunk", () => {
         transient: true,
       },
       { type: "data-tool-timing", id: "call_1", data: { toolCallId: "call_1", startedAt: 1_700_000_000_000, completedAt: 1_700_000_000_500 } },
+      {
+        type: "data-compaction-status",
+        id: "cmp_1",
+        data: { compactionId: "cmp_1", phase: "started", trigger: "auto" },
+        transient: true,
+      },
       { type: "start-step" },
       { type: "finish-step" },
       { type: "start", messageId: "msg_1" },
@@ -153,6 +161,7 @@ describe("RunkoChunk", () => {
       "data-error:non-fatal",
       "data-tool-progress:call_5:50%:transient=true",
       "data-tool-timing:call_1:true",
+      "data-compaction-status:cmp_1:started:auto:transient=true",
       "start-step",
       "finish-step",
       "start:msg_1",
@@ -180,15 +189,17 @@ function describeDataPartName(name: keyof RunkoDataParts): string {
       return "tool-progress";
     case "tool-timing":
       return "tool-timing";
+    case "compaction-status":
+      return "compaction-status";
     default:
       return assertNever(name);
   }
 }
 
 describe("RunkoDataParts", () => {
-  it("covers all five data part names exhaustively", () => {
-    const names: (keyof RunkoDataParts)[] = ["file-change", "plan-update", "error", "tool-progress", "tool-timing"];
-    expect(names.map(describeDataPartName)).toEqual(["file-change", "plan-update", "error", "tool-progress", "tool-timing"]);
+  it("covers all six data part names exhaustively", () => {
+    const names: (keyof RunkoDataParts)[] = ["file-change", "plan-update", "error", "tool-progress", "tool-timing", "compaction-status"];
+    expect(names.map(describeDataPartName)).toEqual(["file-change", "plan-update", "error", "tool-progress", "tool-timing", "compaction-status"]);
   });
 });
 

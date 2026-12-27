@@ -119,3 +119,31 @@ export type EnqueueRejection = "queue_full" | "busy" | "shutting_down" | "held_b
 
 /** `abort` 的结果。`false` = 没有进行中的一轮可停（[接入层](../../../docs/terms.md)转 409）。 */
 export type AbortResult = boolean;
+
+/** `AgentRuntime.compact()` 的参数（docs/logic/engine/tech/compaction.md §7.2）。 */
+export interface RuntimeCompactOptions {
+  /** 手动压缩引导指令（写入摘要提示词并存档进 metadata 供界面展示）。 */
+  instructions?: string;
+  /** 若提供，压缩写库后复用同一归属直接发起下一轮执行此输入。 */
+  continueWith?: TurnInput;
+  signal?: AbortSignal;
+}
+
+/** `AgentRuntime.compact()` 的返回值。 */
+export type CompactOutcome =
+  | {
+      status: "compacted";
+      entry?: RunkoUIMessage;
+      tokensBefore: number;
+      tokensAfter: number;
+      summarizedMessageCount: number;
+      durationMs: number;
+      continued?: EnqueueResult;
+    }
+  | { status: "skipped"; reason: "nothing_to_compact" }
+  | {
+      status: "rejected";
+      reason: "busy" | "shutting_down" | "held_by_other" | "awaiting_human" | "unfinished";
+      holder?: string;
+    }
+  | { status: "failed"; message: string };

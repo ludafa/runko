@@ -64,6 +64,11 @@ import type { FileUIPart, LanguageModel, TextUIPart } from "ai";
 import type { z } from "zod";
 import type { AgentDefinition, BuiltinToolName } from "./agent.js";
 import { createOnceApprovalMemory } from "./approval.js";
+import { deriveActiveMessages, normalizeModelMessages } from "./compaction/projection.js";
+import { executeCompaction } from "./compaction/summarize.js";
+import { computeTriggerTokens, estimateMessagesTokens, estimateSystemAndToolsTokens } from "./compaction/tokens.js";
+import { createCompactionLoopState } from "./compaction/types.js";
+import type { CompactionEvent, CompactionResult, CompactOptions } from "./compaction/types.js";
 import { runTurn } from "./loop.js";
 import type { HandedOverCall, RunTurnOptions, SessionTelemetry } from "./loop.js";
 import { createDerivedDataCollector } from "./runtime.js";
@@ -228,6 +233,8 @@ export interface SessionOptions {
    * （docs/logic/orchestration/tech/handover.md §6.3）。
    */
   toolTimeoutMs?: number;
+  /** 压缩生命周期事件回调（可选，对齐 docs/architecture/tech/observability.md）。 */
+  onCompactionEvent?: (event: CompactionEvent) => void;
 }
 
 /**
@@ -277,6 +284,8 @@ export interface Session {
    * 新的一轮。队列是 turn 作用域：turn 结束（正常收尾或抛错）时清空残留。
    */
   steer(input: Input): boolean;
+  /** 手动触发上下文压缩（docs/logic/engine/tech/compaction.md §7.1）；悬空调用或待接手态拒绝执行。 */
+  compact(opts?: CompactOptions): Promise<CompactionResult>;
   /** 会话恢复用的可序列化快照（§4.2/§4.8；`includeFs` 见本文件头"结构化输出 + 序列化/恢复"一节）。 */
   toJSON(opts?: { includeFs?: boolean }): SessionState;
 }
@@ -565,6 +574,7 @@ export function createSession(agent: AgentDefinition, opts: SessionOptions = {})
   const planStore = createPlanStore();
   const tools = assembleTools(agent, planStore, derivedData, exec);
   const getSkill = createGetSkill(agent.skills ?? []);
+  const compactionState = createCompactionLoopState();
   /**
    * 附属文件挂载在 `createSession` 时触发——
    * `mountSkillFiles(...)` 在这里被调用（不是等到第一次 `stream()`），只是它的
@@ -671,6 +681,11 @@ export function createSession(agent: AgentDefinition, opts: SessionOptions = {})
         drainSteers: () => pendingSteers.splice(0, pendingSteers.length),
         telemetry: opts.telemetry,
         resume,
+        ...(agent.compaction !== undefined ? { compaction: agent.compaction } : {}),
+        compactionState,
+        planStore,
+        readState,
+        ...(opts.onCompactionEvent !== undefined ? { onCompactionEvent: opts.onCompactionEvent } : {}),
         ...(resumeAlso !== undefined && resumeAlso.length > 0 ? { resumeAlso } : {}),
         ...(turnOpts.handover !== undefined ? { handover: turnOpts.handover } : {}),
         ...(opts.toolTimeoutMs !== undefined ? { toolTimeoutMs: opts.toolTimeoutMs } : {}),
@@ -775,7 +790,12 @@ export function createSession(agent: AgentDefinition, opts: SessionOptions = {})
       );
     }
 
-    const requestMessages = await convertToModelMessages(messages);
+    const activeMessages = deriveActiveMessages(messages);
+    const convertedMessages = await convertToModelMessages(activeMessages);
+    const requestMessages =
+      activeMessages[0]?.metadata?.compaction !== undefined
+        ? normalizeModelMessages(convertedMessages)
+        : convertedMessages;
     const structuredOutput = await generateStructuredOutput({
       model,
       system,
@@ -787,6 +807,89 @@ export function createSession(agent: AgentDefinition, opts: SessionOptions = {})
     return { ...turnResult, structuredOutput };
   }
 
+  async function compact(compactOpts: CompactOptions = {}): Promise<CompactionResult> {
+    await Promise.all([skillFilesMounted, messagesReady]);
+    if (turnActive) {
+      throw new Error("Cannot compact while a turn is currently running.");
+    }
+    assertNoPendingCalls(messages);
+    const last = messages[messages.length - 1];
+    if (last?.metadata?.status === "handed-over") {
+      throw new Error("Cannot compact while the session is handed over and awaiting continuation.");
+    }
+
+    const overheadTokens = estimateSystemAndToolsTokens(system, tools);
+    const activeMessages = deriveActiveMessages(messages);
+    if (agent.compaction?.mode === false) {
+      const tokensBefore = overheadTokens + estimateMessagesTokens(activeMessages);
+      return {
+        compacted: false,
+        tokensBefore,
+        tokensAfter: tokensBefore,
+        summarizedMessageCount: 0,
+        durationMs: 0,
+      };
+    }
+
+    const thresholds = computeTriggerTokens(agent.compaction, { maxContextTokens, maxOutputTokens });
+    const compactionId = randomUUID();
+    const tokensBefore = overheadTokens + estimateMessagesTokens(activeMessages);
+    opts.onCompactionEvent?.({
+      phase: "started",
+      compactionId,
+      trigger: "manual",
+      tokensBefore,
+    });
+
+    try {
+      const result = await executeCompaction({
+        activeMessages,
+        allMessages: messages,
+        model,
+        system,
+        tools,
+        config: agent.compaction,
+        trigger: "manual",
+        ...(compactOpts.instructions !== undefined ? { instructions: compactOpts.instructions } : {}),
+        ...(thresholds !== undefined ? { effectiveWindow: thresholds.effectiveWindow } : {}),
+        ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+        planStore,
+        surface: { fs, readState },
+        ...(compactOpts.signal !== undefined ? { signal: compactOpts.signal } : {}),
+        tokensBefore,
+        overheadTokens,
+      });
+
+      if (result.compacted && result.entry !== undefined) {
+        if (compactOpts.signal?.aborted === true) {
+          throw new Error("Compaction aborted before checkpoint commit.");
+        }
+        messages.push(result.entry);
+        compactionState.consecutiveFailures = 0;
+        compactionState.blockedUntilGrowthTokens = undefined;
+        opts.onCompactionEvent?.({
+          phase: "completed",
+          compactionId,
+          trigger: "manual",
+          tokensBefore: result.tokensBefore,
+          tokensAfter: result.tokensAfter,
+          summarizedMessageCount: result.summarizedMessageCount,
+          durationMs: result.durationMs,
+        });
+      }
+      return result;
+    } catch (error) {
+      opts.onCompactionEvent?.({
+        phase: "failed",
+        compactionId,
+        trigger: "manual",
+        tokensBefore,
+        message: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
+    }
+  }
+
   function toJSON(toJSONOpts: { includeFs?: boolean } = {}): SessionState {
     const state: SessionState = { id, turn, messages: [...messages], createdAt };
     if (toJSONOpts.includeFs === true) {
@@ -796,5 +899,5 @@ export function createSession(agent: AgentDefinition, opts: SessionOptions = {})
     return state;
   }
 
-  return { id, fs, readState, derivedData, send, stream, settleAndRun, continueTurn, steer, toJSON };
+  return { id, fs, readState, derivedData, send, stream, settleAndRun, continueTurn, steer, compact, toJSON };
 }

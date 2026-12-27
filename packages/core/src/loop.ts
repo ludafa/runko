@@ -70,9 +70,16 @@ import { executeToolCall, resolveToolCallApproval } from "./runtime.js";
 import type { DerivedDataCollector, ToolCallDerivedData, ToolCallResult } from "./runtime.js";
 import { DEFAULT_DENY_MESSAGE, noArbiterDenyReason } from "./approval.js";
 import type { OnceApprovalMemory } from "./approval.js";
-import type { TurnResult } from "./session.js";
+import { selectCutPoint } from "./compaction/cut-point.js";
+import { deriveActiveMessages, normalizeModelMessages } from "./compaction/projection.js";
+import { executeCompaction, isContextOverflowError } from "./compaction/summarize.js";
+import { computeTriggerTokens, createWatermarkTracker, estimateSystemAndToolsTokens } from "./compaction/tokens.js";
+import { createCompactionLoopState } from "./compaction/types.js";
+import type { CompactionConfig, CompactionEvent, CompactionLoopState } from "./compaction/types.js";
+import type { SessionReadState, TurnResult } from "./session.js";
 import { pendingCallIds, resolveResumeTarget } from "./suspend.js";
 import type { CallOutcome, ResumeTarget, Settlement } from "./suspend.js";
+import type { PlanStore } from "./tools/builtin/update-plan.js";
 
 /**
  * `catch` 子句里从 `unknown` 安全窄化出可读消息——同款受控例外见
@@ -114,11 +121,20 @@ function mergeUsage(acc: Usage, next: LanguageModelUsage): Usage {
   };
 }
 
-/** "字符数/4"起步估算：system + 全部账本消息的 JSON 字符长度之和除以 4，向上取整。 */
-function estimateMessagesTokens(messages: RunkoUIMessage[], system: string | undefined): number {
-  let charCount = system?.length ?? 0;
-  for (const message of messages) {charCount += JSON.stringify(message).length;}
-  return Math.ceil(charCount / 4);
+const DEFAULT_MAX_CONSECUTIVE_COMPACTION_FAILURES = 3;
+
+function notifyCompactionEvent(
+  handler: ((event: CompactionEvent) => void) | undefined,
+  event: CompactionEvent,
+): void {
+  if (handler === undefined) {
+    return;
+  }
+  try {
+    handler(event);
+  } catch {
+    // 观测回调永不影响轮执行。
+  }
 }
 
 /** 一条 assistant 消息里全部 `text` 部件拼接（`TurnResult.finalResponse` 的来源，见 `runTurn`）。 */
@@ -223,6 +239,8 @@ function finalizeTurn(opts: {
   suspended?: { callIds: string[]; reason?: string };
   /** `status: "handed-over"` 时带上：哪几次调用还在别处跑（见 state.ts 的 `RunkoMessageMetadata.handedOver`）。 */
   handedOver?: { callIds: string[] };
+  /** 本轮最后一步单次模型调用的真实 inputTokens（不累加多步）。 */
+  lastStepInputTokens?: number;
 }): RunkoChunk {
   const durationMs = Date.now() - opts.turnStartedAt;
   const toolDurationMs = toolExecutionWallMs(opts.messages.slice(opts.turnMessagesStart), opts.turnStartedAt);
@@ -232,6 +250,7 @@ function finalizeTurn(opts: {
     ...(opts.error === undefined ? {} : { error: opts.error }),
     ...(opts.suspended === undefined ? {} : { suspended: opts.suspended }),
     ...(opts.handedOver === undefined ? {} : { handedOver: opts.handedOver }),
+    ...(opts.lastStepInputTokens === undefined ? {} : { lastStepInputTokens: opts.lastStepInputTokens }),
   };
   const target = opts.lastAssistantMessage ?? appendPlaceholderAssistantMessage(opts.messages);
   target.metadata = target.metadata === undefined ? metadata : { ...withoutSuspended(target.metadata), ...metadata };
@@ -1155,7 +1174,10 @@ interface RunOneStepOptions {
  * 非弃用别名），按 examples/13 `runOneStep` 的已验证姿态手工翻译。
  */
 async function* runOneStep(opts: RunOneStepOptions): AsyncGenerator<RunkoChunk, StepOutcome> {
-  const requestMessages = await convertToModelMessages(opts.ledger);
+  const activeMessages = deriveActiveMessages(opts.ledger);
+  const convertedMessages = await convertToModelMessages(activeMessages);
+  const hasCompaction = activeMessages[0]?.metadata?.compaction !== undefined;
+  const requestMessages = hasCompaction ? normalizeModelMessages(convertedMessages) : convertedMessages;
   const result = streamText({
     model: opts.model,
     instructions: opts.system,
@@ -1182,6 +1204,7 @@ async function* runOneStep(opts: RunOneStepOptions): AsyncGenerator<RunkoChunk, 
   const openText = new Map<string, TextUIPart>();
   const openReasoning = new Map<string, ReasoningUIPart>();
   const pending: PendingToolCall[] = [];
+  let streamError: { value: unknown } | undefined;
 
   for await (const part of result.stream) {
     switch (part.type) {
@@ -1246,6 +1269,10 @@ async function* runOneStep(opts: RunOneStepOptions): AsyncGenerator<RunkoChunk, 
         pending.push({ toolCallId: part.toolCallId, toolName: part.toolName, input, partIndex });
         break;
       }
+      case "error": {
+        streamError ??= { value: part.error };
+        break;
+      }
       default:
         break;
     }
@@ -1253,6 +1280,7 @@ async function* runOneStep(opts: RunOneStepOptions): AsyncGenerator<RunkoChunk, 
 
   // 交权掐断的流未必以抛错收场（有的实现只是提前结束）。这一步的输出不完整，不能当成一步交出去。
   if (handedOverNow(opts.handover) && !opts.abortSignal.aborted) {throw new HandoverDuringModelOutput();}
+  if (streamError !== undefined) {throw streamError.value;}
 
   yield { type: "finish-step" };
   const finalStep = await result.finalStep;
@@ -1365,6 +1393,16 @@ export interface RunTurnOptions {
   handover?: AbortSignal;
   /** 单次工具执行的上限（毫秒）。不传 = 不限。 */
   toolTimeoutMs?: number;
+  /** 上下文压缩配置；未传时不自动触发压缩（向后兼容）。 */
+  compaction?: CompactionConfig;
+  /** 跨轮共享的压缩熔断与收敛防抖状态（归属 Session）。 */
+  compactionState?: CompactionLoopState;
+  /** 任务计划存储（供确定性水合读取）。 */
+  planStore?: PlanStore;
+  /** 文件 read-before-write 状态存储（`"content"` 水合模式下同步刷新 mtime）。 */
+  readState?: SessionReadState;
+  /** 压缩生命周期事件回调。 */
+  onCompactionEvent?: (event: CompactionEvent) => void;
 }
 
 /**
@@ -1399,10 +1437,165 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
   const turnMessagesStart = resumeTarget === undefined ? opts.messages.length : opts.messages.length - 1;
   const abortSignal = opts.signal ?? new AbortController().signal;
   const handover = opts.handover;
+  const compactionConfig = opts.compaction;
+  const compactionState = opts.compactionState ?? createCompactionLoopState();
+  const maxConsecutiveFailures = compactionConfig?.maxConsecutiveFailures ?? DEFAULT_MAX_CONSECUTIVE_COMPACTION_FAILURES;
+  const overheadTokens = estimateSystemAndToolsTokens(opts.system, opts.tools);
+  const watermark = createWatermarkTracker(deriveActiveMessages(opts.messages), overheadTokens);
+  const thresholds = computeTriggerTokens(compactionConfig, {
+    maxContextTokens: opts.maxContextTokens,
+    maxOutputTokens: opts.maxOutputTokens,
+  });
   let finalResponse = "";
   let usage: Usage = {};
-  let contextCalibration = 1;
+  let lastStepInputTokens: number | undefined;
   let lastAssistantMessage: RunkoUIMessage | undefined;
+
+  async function* runCompactionAttempt(params: {
+    trigger: "auto" | "overflow";
+    pinnedTailIds?: ReadonlySet<string>;
+    tokensBefore: number;
+  }): AsyncGenerator<RunkoChunk, "compacted" | "skipped" | "failed" | "aborted" | "handed-over"> {
+    const activeMessages = deriveActiveMessages(opts.messages);
+    const preview = selectCutPoint({
+      activeMessages,
+      keepRecentTokens: compactionConfig?.keepRecentTokens,
+      effectiveWindow: thresholds?.effectiveWindow,
+      overheadTokens,
+      trigger: params.trigger,
+      pinnedTailIds: params.pinnedTailIds,
+    });
+    if (preview === undefined) {
+      return "skipped";
+    }
+
+    const compactionId = randomUUID();
+    const signal = handover === undefined ? abortSignal : AbortSignal.any([abortSignal, handover]);
+    yield {
+      type: "data-compaction-status",
+      id: compactionId,
+      data: { compactionId, phase: "started", trigger: params.trigger, tokensBefore: params.tokensBefore },
+      transient: true,
+    };
+    notifyCompactionEvent(opts.onCompactionEvent, {
+      phase: "started",
+      compactionId,
+      trigger: params.trigger,
+      tokensBefore: params.tokensBefore,
+    });
+
+    try {
+      const result = await executeCompaction({
+        activeMessages,
+        allMessages: opts.messages,
+        model: opts.model,
+        system: opts.system,
+        tools: opts.tools,
+        config: compactionConfig,
+        trigger: params.trigger,
+        ...(thresholds !== undefined ? { effectiveWindow: thresholds.effectiveWindow } : {}),
+        ...(opts.maxOutputTokens !== undefined ? { maxOutputTokens: opts.maxOutputTokens } : {}),
+        pinnedTailIds: params.pinnedTailIds,
+        planStore: opts.planStore,
+        surface: { fs: opts.fs, readState: opts.readState },
+        signal,
+        tokensBefore: params.tokensBefore,
+        overheadTokens,
+      });
+
+      if (abortSignal.aborted) {
+        yield {
+          type: "data-compaction-status",
+          id: compactionId,
+          data: { compactionId, phase: "aborted", trigger: params.trigger, tokensBefore: params.tokensBefore },
+          transient: true,
+        };
+        return "aborted";
+      }
+      if (handedOverNow(handover)) {
+        yield {
+          type: "data-compaction-status",
+          id: compactionId,
+          data: { compactionId, phase: "aborted", trigger: params.trigger, tokensBefore: params.tokensBefore },
+          transient: true,
+        };
+        return "handed-over";
+      }
+      if (!result.compacted || result.entry === undefined) {
+        return "skipped";
+      }
+
+      // 严格 append-only 追加，绝不原地删改历史消息。
+      opts.messages.push(result.entry);
+      watermark.reset();
+      compactionState.consecutiveFailures = 0;
+      if (thresholds !== undefined && result.tokensAfter >= thresholds.triggerTokens) {
+        compactionState.blockedUntilGrowthTokens = result.tokensAfter;
+      } else {
+        compactionState.blockedUntilGrowthTokens = undefined;
+      }
+
+      yield {
+        type: "data-compaction-status",
+        id: compactionId,
+        data: {
+          compactionId,
+          phase: "completed",
+          trigger: params.trigger,
+          tokensBefore: result.tokensBefore,
+          tokensAfter: result.tokensAfter,
+          durationMs: result.durationMs,
+        },
+        transient: true,
+      };
+      notifyCompactionEvent(opts.onCompactionEvent, {
+        phase: "completed",
+        compactionId,
+        trigger: params.trigger,
+        tokensBefore: result.tokensBefore,
+        tokensAfter: result.tokensAfter,
+        summarizedMessageCount: result.summarizedMessageCount,
+        durationMs: result.durationMs,
+      });
+      return "compacted";
+    } catch (error) {
+      if (abortSignal.aborted) {
+        yield {
+          type: "data-compaction-status",
+          id: compactionId,
+          data: { compactionId, phase: "aborted", trigger: params.trigger, tokensBefore: params.tokensBefore },
+          transient: true,
+        };
+        return "aborted";
+      }
+      if (handedOverNow(handover)) {
+        yield {
+          type: "data-compaction-status",
+          id: compactionId,
+          data: { compactionId, phase: "aborted", trigger: params.trigger, tokensBefore: params.tokensBefore },
+          transient: true,
+        };
+        return "handed-over";
+      }
+      compactionState.consecutiveFailures += 1;
+      const circuitBreakerTripped = compactionState.consecutiveFailures >= maxConsecutiveFailures;
+      yield {
+        type: "data-compaction-status",
+        id: compactionId,
+        data: { compactionId, phase: "failed", trigger: params.trigger, tokensBefore: params.tokensBefore },
+        transient: true,
+      };
+      notifyCompactionEvent(opts.onCompactionEvent, {
+        phase: "failed",
+        compactionId,
+        trigger: params.trigger,
+        tokensBefore: params.tokensBefore,
+        message: describeError(error),
+        circuitBreakerTripped,
+      });
+      return "failed";
+    }
+  }
 
   // Step 0（恢复轮）：先结清那次悬空调用。**不调模型**——恢复的第一步是执行（或拒绝、或填输出），
   // 模型要等看到结果才上场。所以模型在这一步里想改参数也无从改起：执行的就是账本里那条。
@@ -1492,124 +1685,219 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
         // 宿主给了理由就用它（见 `abortMessage`）——它比这句通用文案能解释得多。
         message: abortMessage(abortSignal, "Turn aborted by the host before this step began."),
       };
-      yield finalizeTurn({ messages: opts.messages, lastAssistantMessage, turn: opts.session.turn, turnStartedAt, turnMessagesStart, usage, status: statusForError(error), error });
+      yield finalizeTurn({ messages: opts.messages, lastAssistantMessage, turn: opts.session.turn, turnStartedAt, turnMessagesStart, usage, status: statusForError(error), error, lastStepInputTokens });
       return { finalResponse, usage };
     }
 
     // Checkpoint H（交权）：两步之间是干净边界，直接以 `handed-over` 收尾，接手的一方从账本接着调模型。
     // **不取出插话**（不调 `drainSteers`）：没交给模型的插话留给宿主转进待发队列（取出来就没了）。
     if (handedOverNow(handover)) {
-      yield finalizeTurn({ messages: opts.messages, lastAssistantMessage: lastIfAssistant(opts.messages, lastAssistantMessage), turn: opts.session.turn, turnStartedAt, turnMessagesStart, usage, status: "handed-over", handedOver: { callIds: [] } });
+      yield finalizeTurn({ messages: opts.messages, lastAssistantMessage: lastIfAssistant(opts.messages, lastAssistantMessage), turn: opts.session.turn, turnStartedAt, turnMessagesStart, usage, status: "handed-over", handedOver: { callIds: [] }, lastStepInputTokens });
       return handedOverResult(finalResponse, usage, [], undefined);
     }
 
-    // Checkpoint A：先取出插话（`drainSteers`）再估算上下文，保证注入的消息计入预算。
-    yield* drainSteerMessages(opts.drainSteers, opts.messages);
+    // Checkpoint A：先取出插话（`drainSteers`）再估算上下文，保证注入的消息计入预算并钉进保留尾巴。
+    const drainedSteers = yield* drainSteerMessages(opts.drainSteers, opts.messages);
+    const pinnedTailIds = drainedSteers.length > 0 ? new Set(drainedSteers.map((msg) => msg.id)) : undefined;
+
+    // 自动压缩检查：仅当宿主显式配置 compaction 且处于 auto 档、无悬空调用、未熔断时触发。
+    if (
+      compactionConfig !== undefined &&
+      (compactionConfig.mode ?? "auto") === "auto" &&
+      thresholds !== undefined &&
+      pendingCallIds(opts.messages).length === 0 &&
+      compactionState.consecutiveFailures < maxConsecutiveFailures
+    ) {
+      const activeTokens = watermark.estimate(deriveActiveMessages(opts.messages));
+      const minGrowth = Math.max(256, Math.floor(thresholds.triggerTokens * 0.05));
+      const blockedByGrowth =
+        compactionState.blockedUntilGrowthTokens !== undefined &&
+        activeTokens < Math.max(thresholds.triggerTokens, compactionState.blockedUntilGrowthTokens + minGrowth);
+      if (!blockedByGrowth) {
+        compactionState.blockedUntilGrowthTokens = undefined;
+        if (activeTokens >= thresholds.triggerTokens) {
+          const outcome = yield* runCompactionAttempt({
+            trigger: "auto",
+            pinnedTailIds,
+            tokensBefore: activeTokens,
+          });
+          if (outcome === "aborted") {
+            const error: RunkoError = {
+              code: "aborted",
+              message: abortMessage(abortSignal, "Turn aborted during context compaction."),
+            };
+            yield finalizeTurn({
+              messages: opts.messages,
+              lastAssistantMessage: lastIfAssistant(opts.messages, lastAssistantMessage),
+              turn: opts.session.turn,
+              turnStartedAt,
+              turnMessagesStart,
+              usage,
+              status: statusForError(error),
+              error,
+              lastStepInputTokens,
+            });
+            return { finalResponse, usage };
+          }
+          if (outcome === "handed-over") {
+            yield finalizeTurn({
+              messages: opts.messages,
+              lastAssistantMessage: lastIfAssistant(opts.messages, lastAssistantMessage),
+              turn: opts.session.turn,
+              turnStartedAt,
+              turnMessagesStart,
+              usage,
+              status: "handed-over",
+              handedOver: { callIds: [] },
+              lastStepInputTokens,
+            });
+            return handedOverResult(finalResponse, usage, [], undefined);
+          }
+        }
+      }
+    }
 
     if (opts.maxContextTokens !== undefined) {
-      const estimated = estimateMessagesTokens(opts.messages, opts.system) * contextCalibration;
+      const estimated = watermark.estimate(deriveActiveMessages(opts.messages));
       if (estimated > opts.maxContextTokens) {
         const error: RunkoError = {
           code: "context_overflow",
           message: `Estimated context size (~${Math.round(estimated)} tokens) exceeds maxContextTokens (${opts.maxContextTokens}).`,
         };
-        yield finalizeTurn({ messages: opts.messages, lastAssistantMessage, turn: opts.session.turn, turnStartedAt, turnMessagesStart, usage, status: statusForError(error), error });
+        yield finalizeTurn({ messages: opts.messages, lastAssistantMessage, turn: opts.session.turn, turnStartedAt, turnMessagesStart, usage, status: statusForError(error), error, lastStepInputTokens });
         return { finalResponse, usage };
       }
     }
 
-    // `runOneStep` pushes its placeholder assistant message onto `opts.messages`
-    // as its very first mutation (before it ever `await`s/consumes `result.stream`,
-    // where a `doStream` throw or an already-aborted signal actually surfaces) —
-    // so if it throws, that placeholder can already be sitting in the ledger.
-    // `ledgerLengthBeforeStep` lets the `catch` below tell "this failed step did
-    // push one" from "it threw before ever pushing" (e.g. `convertToModelMessages`
-    // itself throwing, or `maxTurnsPerRun <= 0` never calling `runOneStep` at all).
-    const ledgerLengthBeforeStep = opts.messages.length;
+    // 每步至多一次溢出兜底（Reactive Compaction）：捕获超限错误后回滚半成品并紧急压缩重跑。
+    let reactiveAttempted = false;
     let stepOutcome: StepOutcome;
-    try {
-      const stepGen = runOneStep({
-        model: opts.model,
-        system: opts.system,
-        ledger: opts.messages,
-        tools: opts.tools,
-        maxOutputTokens: opts.maxOutputTokens,
-        session: opts.session,
-        fs: opts.fs,
-        abortSignal,
-        onApproval: opts.onApproval,
-        onReview: opts.onReview,
-        onceMemory: opts.onceMemory,
-        derivedData: opts.derivedData,
-        getSkill: opts.getSkill,
-        telemetry: opts.telemetry,
-        handover,
-        toolTimeoutMs: opts.toolTimeoutMs,
-      });
-      let next = await stepGen.next();
-      while (!next.done) {
-        yield next.value;
-        next = await stepGen.next();
-      }
-      stepOutcome = next.value;
-    } catch (error) {
-      // 模型输出段被交权掐断：**这半步整个扔掉**（docs/logic/orchestration/tech/handover.md §6.1）。账本回到
-      // 这一步开始之前，接手的一方看到的历史与掐断之前一字不差，直接接着调模型。
-      if (handedOverNow(handover) && !abortSignal.aborted) {
-        opts.messages.length = ledgerLengthBeforeStep;
+    let activeLenBeforeStep = 0;
+    for (;;) {
+      const ledgerLengthBeforeStep = opts.messages.length;
+      activeLenBeforeStep = deriveActiveMessages(opts.messages).length;
+      try {
+        const stepGen = runOneStep({
+          model: opts.model,
+          system: opts.system,
+          ledger: opts.messages,
+          tools: opts.tools,
+          maxOutputTokens: opts.maxOutputTokens,
+          session: opts.session,
+          fs: opts.fs,
+          abortSignal,
+          onApproval: opts.onApproval,
+          onReview: opts.onReview,
+          onceMemory: opts.onceMemory,
+          derivedData: opts.derivedData,
+          getSkill: opts.getSkill,
+          telemetry: opts.telemetry,
+          handover,
+          toolTimeoutMs: opts.toolTimeoutMs,
+        });
+        let next = await stepGen.next();
+        while (!next.done) {
+          yield next.value;
+          next = await stepGen.next();
+        }
+        stepOutcome = next.value;
+        break;
+      } catch (error) {
+        // 模型输出段被交权掐断：**这半步整个扔掉**（docs/logic/orchestration/tech/handover.md §6.1）。账本回到
+        // 这一步开始之前，接手的一方看到的历史与掐断之前一字不差，直接接着调模型。
+        if (handedOverNow(handover) && !abortSignal.aborted) {
+          opts.messages.length = ledgerLengthBeforeStep;
+          yield finalizeTurn({
+            messages: opts.messages,
+            lastAssistantMessage: lastIfAssistant(opts.messages, lastAssistantMessage),
+            turn: opts.session.turn, turnStartedAt, turnMessagesStart,
+            usage,
+            status: "handed-over",
+            handedOver: { callIds: [] },
+            lastStepInputTokens,
+          });
+          return handedOverResult(finalResponse, usage, [], undefined);
+        }
+
+        const canReactiveCompact =
+          !abortSignal.aborted &&
+          !reactiveAttempted &&
+          compactionConfig !== undefined &&
+          compactionConfig.mode !== false &&
+          (compactionConfig.reactiveOnOverflow ?? true) &&
+          thresholds !== undefined &&
+          compactionState.consecutiveFailures < maxConsecutiveFailures &&
+          isContextOverflowError(error) &&
+          pendingCallIds(opts.messages.slice(0, ledgerLengthBeforeStep)).length === 0;
+
+        if (canReactiveCompact) {
+          reactiveAttempted = true;
+          opts.messages.length = ledgerLengthBeforeStep;
+          const reactiveOutcome = yield* runCompactionAttempt({
+            trigger: "overflow",
+            pinnedTailIds,
+            tokensBefore: watermark.estimate(deriveActiveMessages(opts.messages)),
+          });
+          if (reactiveOutcome === "compacted") {
+            continue;
+          }
+          if (reactiveOutcome === "aborted") {
+            const abortedErr: RunkoError = {
+              code: "aborted",
+              message: abortMessage(abortSignal, "Turn aborted during overflow recovery compaction."),
+            };
+            yield finalizeTurn({
+              messages: opts.messages,
+              lastAssistantMessage: lastIfAssistant(opts.messages, lastAssistantMessage),
+              turn: opts.session.turn, turnStartedAt, turnMessagesStart,
+              usage,
+              status: statusForError(abortedErr),
+              error: abortedErr,
+              lastStepInputTokens,
+            });
+            return { finalResponse, usage };
+          }
+          if (reactiveOutcome === "handed-over") {
+            yield finalizeTurn({
+              messages: opts.messages,
+              lastAssistantMessage: lastIfAssistant(opts.messages, lastAssistantMessage),
+              turn: opts.session.turn, turnStartedAt, turnMessagesStart,
+              usage,
+              status: "handed-over",
+              handedOver: { callIds: [] },
+              lastStepInputTokens,
+            });
+            return handedOverResult(finalResponse, usage, [], undefined);
+          }
+        }
+
+        const runkoError: RunkoError = abortSignal.aborted
+          ? { code: "aborted", message: abortMessage(abortSignal, describeError(error)) }
+          : { code: "provider_error", message: describeError(error) };
+        const partiallyBuiltAssistantMessage =
+          opts.messages.length > ledgerLengthBeforeStep ? opts.messages[opts.messages.length - 1] : undefined;
+        if (partiallyBuiltAssistantMessage !== undefined) {
+          yield* closeNeverRunCalls(partiallyBuiltAssistantMessage, runkoError.message);
+        }
         yield finalizeTurn({
           messages: opts.messages,
-          lastAssistantMessage: lastIfAssistant(opts.messages, lastAssistantMessage),
+          lastAssistantMessage: partiallyBuiltAssistantMessage ?? lastAssistantMessage,
           turn: opts.session.turn, turnStartedAt, turnMessagesStart,
           usage,
-          status: "handed-over",
-          handedOver: { callIds: [] },
+          status: statusForError(runkoError),
+          error: runkoError,
+          lastStepInputTokens,
         });
-        return handedOverResult(finalResponse, usage, [], undefined);
+        return { finalResponse, usage };
       }
-      const runkoError: RunkoError = abortSignal.aborted
-        ? // 这条路上 `error` 通常是 AI SDK 自己抛的 `AbortError`（"This operation was
-          // aborted"）——宿主给了理由就优先用它，回落才是那句第三方措辞。
-          { code: "aborted", message: abortMessage(abortSignal, describeError(error)) }
-        : { code: "provider_error", message: describeError(error) };
-      // 不能只靠 `lastAssistantMessage`——它
-      // only ever assigned *after* `runOneStep` returns successfully (see below),
-      // so on this failure path it's still whatever the *previous* step (or turn)
-      // left it as, possibly `undefined`, even though the *current*, half-built
-      // step already pushed its own placeholder assistant message onto the ledger
-      // (see the comment above `ledgerLengthBeforeStep`). Blindly falling back to
-      // `finalizeTurn`'s own placeholder-creation in that case produced a second,
-      // orphaned, metadata-less assistant message — `finalizeTurn`'s own header
-      // comment's invariant ("each turn lands metadata on exactly one assistant
-      // message") broken by this file's own code.
-      //
-      // `partiallyBuiltAssistantMessage` (found by comparing the ledger length)
-      // takes priority over `lastAssistantMessage` when both exist — it's this
-      // *failing* step's own placeholder, strictly more specific/recent than
-      // whatever a prior *successful* step in the same turn left `lastAssistantMessage`
-      // pointing at; attaching the failure to that stale prior message instead
-      // would leave the current step's placeholder orphaned just the same (only
-      // multi-step turns that fail on step 2+ can reach this: `lastAssistantMessage`
-      // is still `undefined` the first time any step in a turn fails, which is
-      // the case the pinned regression tests exercise).
-      const partiallyBuiltAssistantMessage =
-        opts.messages.length > ledgerLengthBeforeStep ? opts.messages[opts.messages.length - 1] : undefined;
-      if (partiallyBuiltAssistantMessage !== undefined) {
-        yield* closeNeverRunCalls(partiallyBuiltAssistantMessage, runkoError.message);
-      }
-      yield finalizeTurn({
-        messages: opts.messages,
-        lastAssistantMessage: partiallyBuiltAssistantMessage ?? lastAssistantMessage,
-        turn: opts.session.turn, turnStartedAt, turnMessagesStart,
-        usage,
-        status: statusForError(runkoError),
-        error: runkoError,
-      });
-      return { finalResponse, usage };
     }
 
     lastAssistantMessage = stepOutcome.assistantMessage;
     usage = mergeUsage(usage, stepOutcome.usage);
+    if (stepOutcome.usage.inputTokens !== undefined) {
+      lastStepInputTokens = stepOutcome.usage.inputTokens;
+      watermark.recordStep(stepOutcome.usage.inputTokens, activeLenBeforeStep);
+    }
     const stepText = collectMessageText(stepOutcome.assistantMessage);
     if (stepText !== "") {finalResponse = stepText;}
 
@@ -1624,6 +1912,7 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
         status: "handed-over",
         handedOver: { callIds: stepOutcome.handedOver.map((call) => call.callId) },
         ...(stepOutcome.suspended === undefined ? {} : { suspended: stepOutcome.suspended }),
+        lastStepInputTokens,
       });
       return handedOverResult(finalResponse, usage, stepOutcome.handedOver, stepOutcome.suspended);
     }
@@ -1643,22 +1932,16 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
         usage,
         status: "suspended",
         suspended: stepOutcome.suspended,
+        lastStepInputTokens,
       });
       return { finalResponse, usage, suspended: stepOutcome.suspended };
-    }
-
-    if (opts.maxContextTokens !== undefined) {
-      const rawEstimate = estimateMessagesTokens(opts.messages, opts.system);
-      if (stepOutcome.usage.inputTokens !== undefined && rawEstimate > 0) {
-        contextCalibration = stepOutcome.usage.inputTokens / rawEstimate;
-      }
     }
 
     if (stepOutcome.finishReason !== "tool-calls") {
       // Checkpoint B：turn 即将收尾——先取出插话，保证还没注入的插话不被吞掉。
       const drainedAtFinish = yield* drainSteerMessages(opts.drainSteers, opts.messages);
       if (drainedAtFinish.length === 0) {
-        yield finalizeTurn({ messages: opts.messages, lastAssistantMessage, turn: opts.session.turn, turnStartedAt, turnMessagesStart, usage, status: "completed" });
+        yield finalizeTurn({ messages: opts.messages, lastAssistantMessage, turn: opts.session.turn, turnStartedAt, turnMessagesStart, usage, status: "completed", lastStepInputTokens });
         return { finalResponse, usage };
       }
       if (stepIndex === opts.maxTurnsPerRun) {
@@ -1675,6 +1958,7 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
           usage,
           status: statusForError(error),
           error,
+          lastStepInputTokens,
         });
         return { finalResponse, usage };
       }
@@ -1702,6 +1986,7 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
         usage,
         status: statusForError(error),
         error,
+        lastStepInputTokens,
       });
       return { finalResponse, usage };
     }
@@ -1713,6 +1998,6 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
     code: "max_turns",
     message: `maxTurnsPerRun (${opts.maxTurnsPerRun}) leaves no steps to run.`,
   };
-  yield finalizeTurn({ messages: opts.messages, lastAssistantMessage, turn: opts.session.turn, turnStartedAt, turnMessagesStart, usage, status: statusForError(error), error });
+  yield finalizeTurn({ messages: opts.messages, lastAssistantMessage, turn: opts.session.turn, turnStartedAt, turnMessagesStart, usage, status: statusForError(error), error, lastStepInputTokens });
   return { finalResponse, usage };
 }
