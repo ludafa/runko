@@ -1,0 +1,16 @@
+{
+  "e2e-tester-blackbox-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "read_file|write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./guard.mjs --role e2e-tester",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

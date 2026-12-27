@@ -176,6 +176,6 @@ for (const [file, hits] of [...broken].sort(([a], [b]) => a.localeCompare(b))) {
 
 console.error(
   `\n✗ ${String(total)} 处文档链接指向不存在的文件，分布在 ${String(broken.size)} 个文件里。` +
-    `\n  文档路径形状见 CLAUDE.md「文档规范」：docs/<分层>/<视角>/<feature>.md`,
+    `\n  文档路径形状见 AGENTS.md「文档规范」：docs/<分层>/<视角>/<feature>.md`,
 );
 process.exit(1);

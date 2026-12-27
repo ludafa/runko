@@ -41,13 +41,13 @@ PN-9 独立，任何时候都能做，但要在 PN-10 之前定
 
 **可并行**：PN-3 与 PN-4 互不依赖（一个管收订阅、一个管发投递）；PN-6 只碰在场那条线，与 PN-3/4/5 全程可并行。
 
-**不需要 changeset**：改动全部落在 `apps/node-server` 与 `apps/web`，两者都是 `private: true` 的不发布成员（见根 [CLAUDE.md](../../../CLAUDE.md)「版本管理机制」）。`packages/*` 一行不动。
+**不需要 changeset**：改动全部落在 `apps/node-server` 与 `apps/web`，两者都是 `private: true` 的不发布成员（见根 [AGENTS.md](../../../AGENTS.md)「版本管理机制」）。`packages/*` 一行不动。
 
 ---
 
 ## PN-0 术语登记 + 三份文档 ✅
 
-**目标**：先登记术语再动笔（[术语纪律](../../../CLAUDE.md)），三份文档到位。
+**目标**：先登记术语再动笔（[术语纪律](../../../AGENTS.md)），三份文档到位。
 
 **产出**：
 
@@ -315,13 +315,13 @@ PN-9 独立，任何时候都能做，但要在 PN-10 之前定
 
 ## PN-10 端到端验证方案
 
-> 这一节是[全局开发规范](../../../CLAUDE.md)要求的验证方案。**实际结果一栏在跑完后回填。**
+> 这一节是[全局开发规范](../../../AGENTS.md)要求的验证方案。**实际结果一栏在跑完后回填。**
 
 ### 准备
 
 1. 生成密钥：`npx web-push generate-vapid-keys`，把公私钥和 `VAPID_SUBJECT=mailto:<你的邮箱>` 写进仓库根 `.env`。
 2. `pnpm chat:bootstrap`（建库 + 迁移 + 重生成 OpenAPI 与前端 client）。
-3. 起服务（**由你来起**，见 [CLAUDE.md](../../../CLAUDE.md)「dev server 归我自己管」）：`! pnpm chat:server` 与 `! pnpm chat:web`。
+3. 起服务（**由你来起**，见 [AGENTS.md](../../../AGENTS.md)「dev server 归我自己管」）：`! pnpm chat:server` 与 `! pnpm chat:web`。
 
 > 用例 1–15、18–20 在电脑浏览器上就能跑完；16–17 需要手机。
 

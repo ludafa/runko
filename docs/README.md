@@ -47,7 +47,7 @@ pnpm typecheck  # 检查 .vitepress/ 下的配置与脚本
 ## 加一份新文档
 
 1. 放进对的 `<分层>/<视角>/` 目录，文件名（slug）三个视角保持一致。
-2. 写好 front matter（字段清单见根 [`CLAUDE.md`](../CLAUDE.md)「文档规范」）。
+2. 写好 front matter（字段清单见根 [`AGENTS.md`](../AGENTS.md)「文档规范」）。
 3. `pnpm check && pnpm build`。
 
 **不用改任何配置**——导航与侧栏是构建时扫 front matter 现推的。

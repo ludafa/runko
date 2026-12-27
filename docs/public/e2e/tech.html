@@ -1,0 +1,2774 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>大白话讲透：Runko 全项目 E2E 测试方案</title>
+  <style>
+    :root {
+      --canvas: #F5F7F4;
+      --panel: #FFFFFF;
+      --panel-alt: #EDF1EC;
+      --panel-tint: #F9FAF8;
+      --rule: #D5DDD6;
+      --rule-strong: #9DAE9F;
+
+      --ink: #14211A;
+      --ink-soft: #4B5B51;
+      --ink-faint: #6D7D73;
+
+      --pass: #157F56;
+      --pass-bg: #EBF7F2;
+      --pass-border: #A7DEC8;
+
+      --gap: #C2410C;
+      --gap-bg: #FFF3ED;
+      --gap-border: #FDBA8C;
+
+      --accent: #1E4E8C;
+      --accent-bg: #EEF4FB;
+      --accent-border: #B5CBE6;
+
+      --warn: #A16207;
+      --warn-bg: #FEF9E7;
+      --warn-border: #F5D98B;
+
+      --font-sans: "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+
+      --radius: 6px;
+      --radius-sm: 4px;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+      }
+    }
+
+    body {
+      margin: 0;
+      padding: 0;
+      background-color: var(--canvas);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 15.5px;
+      line-height: 1.75;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+    a:hover {
+      text-decoration: underline;
+    }
+
+    code, pre, .mono {
+      font-family: var(--font-mono);
+      font-size: 0.875em;
+    }
+
+    code {
+      background: var(--panel-alt);
+      border: 1px solid var(--rule);
+      border-radius: 3px;
+      padding: 1px 5px;
+      color: var(--ink);
+    }
+
+    button, input[type="text"] {
+      font-family: inherit;
+    }
+
+    button:focus-visible,
+    a:focus-visible,
+    input:focus-visible,
+    summary:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    /* Layout Shell */
+    .shell {
+      display: grid;
+      grid-template-columns: 236px minmax(0, 1fr);
+      max-width: 1320px;
+      margin: 0 auto;
+      min-height: 100vh;
+    }
+
+    /* Sidebar TOC */
+    .toc {
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+      padding: 28px 16px 28px 20px;
+      border-right: 1px solid var(--rule);
+      background: var(--panel-tint);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .toc-brand {
+      padding-bottom: 14px;
+      margin-bottom: 14px;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .toc-brand-title {
+      font-size: 15.5px;
+      font-weight: 700;
+      color: var(--ink);
+      line-height: 1.35;
+    }
+
+    .toc-brand-sub {
+      font-size: 12.5px;
+      color: var(--ink-soft);
+      margin-top: 4px;
+    }
+
+    .toc-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .toc-link {
+      display: block;
+      padding: 7px 10px;
+      border-radius: var(--radius-sm);
+      font-size: 13.5px;
+      color: var(--ink-soft);
+      border-left: 2px solid transparent;
+      transition: background-color 120ms ease, color 120ms ease;
+    }
+
+    .toc-link:hover {
+      background: var(--panel-alt);
+      color: var(--ink);
+      text-decoration: none;
+    }
+
+    .toc-link.active {
+      background: var(--accent-bg);
+      color: var(--accent);
+      border-left-color: var(--accent);
+      font-weight: 600;
+    }
+
+    .toc-legend {
+      margin-top: auto;
+      padding-top: 14px;
+      border-top: 1px solid var(--rule);
+      font-size: 12.5px;
+      color: var(--ink-soft);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .legend-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+    .dot.pass { background: var(--pass); }
+    .dot.warn { background: var(--warn); }
+    .dot.gap { background: var(--gap); }
+
+    /* Main Column */
+    .main {
+      padding: 32px 42px 84px;
+      max-width: 1060px;
+      width: 100%;
+    }
+
+    .section {
+      margin-bottom: 56px;
+      scroll-margin-top: 24px;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 14px;
+      border-bottom: 1px solid var(--rule);
+      padding-bottom: 10px;
+      margin-bottom: 16px;
+      flex-wrap: wrap;
+    }
+
+    .section-head h2 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 700;
+      color: var(--ink);
+      line-height: 1.35;
+    }
+
+    .section-tag {
+      font-size: 12.5px;
+      color: var(--ink-soft);
+      background: var(--panel);
+      border: 1px solid var(--rule);
+      padding: 2px 10px;
+      border-radius: var(--radius-sm);
+    }
+
+    .prose {
+      max-width: 68ch;
+      color: var(--ink-soft);
+      margin: 0 0 18px;
+    }
+
+    .prose strong {
+      color: var(--ink);
+    }
+
+    /* Badges & Status Pills */
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 2px 9px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--rule);
+      background: var(--panel-alt);
+      color: var(--ink-soft);
+      white-space: nowrap;
+    }
+    .pill.pass { background: var(--pass-bg); border-color: var(--pass-border); color: var(--pass); }
+    .pill.gap { background: var(--gap-bg); border-color: var(--gap-border); color: var(--gap); }
+    .pill.warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn); }
+    .pill.accent { background: var(--accent-bg); border-color: var(--accent-border); color: var(--accent); }
+
+    /* Workbench Card */
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+    }
+
+    /* Hero */
+    .hero {
+      background: var(--panel);
+      border: 1px solid var(--rule);
+      border-top: 3px solid var(--pass);
+      border-radius: var(--radius);
+      padding: 24px 26px;
+      margin-bottom: 22px;
+    }
+
+    .hero-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 14px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+
+    .hero h1 {
+      margin: 0;
+      font-size: 24px;
+      line-height: 1.3;
+      color: var(--ink);
+    }
+
+    .hero-lead {
+      max-width: 68ch;
+      margin: 0 0 18px;
+      color: var(--ink-soft);
+      font-size: 16px;
+    }
+
+    .hero-lead strong {
+      color: var(--ink);
+    }
+
+    .thesis-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .thesis-box {
+      background: var(--panel-tint);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      padding: 12px 14px;
+    }
+
+    .thesis-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 4px;
+    }
+
+    .thesis-desc {
+      font-size: 13px;
+      color: var(--ink-soft);
+      line-height: 1.6;
+    }
+
+    /* Collapsible Tech Drawer */
+    details.tech-drawer {
+      margin-top: 14px;
+      border: 1px dashed var(--rule-strong);
+      border-radius: var(--radius-sm);
+      background: var(--panel-tint);
+    }
+
+    details.tech-drawer summary {
+      cursor: pointer;
+      padding: 8px 12px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--accent);
+      user-select: none;
+    }
+
+    details.tech-drawer summary:hover {
+      background: var(--accent-bg);
+    }
+
+    .drawer-body {
+      padding: 10px 14px 12px;
+      border-top: 1px dashed var(--rule);
+      font-size: 13px;
+      color: var(--ink-soft);
+      line-height: 1.65;
+    }
+
+    .drawer-body ul {
+      margin: 6px 0 0;
+      padding-left: 18px;
+    }
+
+    .drawer-body li {
+      margin-bottom: 4px;
+    }
+
+    /* Module 1: X-Ray Grid */
+    .xray-wrap {
+      background: var(--panel);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      padding: 20px;
+    }
+
+    .xray-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+
+    .xray-head h3 {
+      margin: 0;
+      font-size: 16.5px;
+      color: var(--ink);
+    }
+
+    .xray-hint {
+      font-size: 13px;
+      color: var(--ink-faint);
+    }
+
+    .xray-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+
+    .xray-tile {
+      text-align: left;
+      background: var(--panel-tint);
+      border: 1px solid var(--rule);
+      border-left: 4px solid var(--rule-strong);
+      border-radius: var(--radius-sm);
+      padding: 12px 13px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: background-color 120ms ease, border-color 120ms ease;
+    }
+
+    .xray-tile:hover {
+      background: var(--panel-alt);
+    }
+
+    .xray-tile.status-pass { border-left-color: var(--pass); }
+    .xray-tile.status-warn { border-left-color: var(--warn); }
+    .xray-tile.status-gap  { border-left-color: var(--gap); }
+
+    .xray-tile.active {
+      background: var(--accent-bg);
+      border-color: var(--accent);
+      border-left-width: 4px;
+    }
+
+    .xray-tile-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .xray-tile-name {
+      font-size: 14.5px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .xray-tile-sub {
+      font-size: 12.5px;
+      color: var(--ink-soft);
+      line-height: 1.5;
+    }
+
+    .xray-detail {
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      background: var(--panel-tint);
+      padding: 16px 18px;
+    }
+
+    .xray-detail-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .xray-detail-title {
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .xray-cols {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .xray-col {
+      background: var(--panel);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      padding: 11px 13px;
+    }
+
+    .xray-col-label {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 5px;
+    }
+
+    .xray-col-text {
+      font-size: 13.5px;
+      color: var(--ink-soft);
+      line-height: 1.6;
+    }
+
+    /* Module 2: 4 Gates + Trigger Simulator */
+    .trigger-bar {
+      background: var(--panel);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+      margin-bottom: 14px;
+    }
+
+    .trigger-label {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 10px;
+    }
+
+    .btn-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .seg-btn {
+      background: var(--panel-tint);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      padding: 7px 12px;
+      font-size: 13.5px;
+      color: var(--ink-soft);
+      cursor: pointer;
+      transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+    }
+
+    .seg-btn:hover {
+      background: var(--panel-alt);
+      color: var(--ink);
+    }
+
+    .seg-btn.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #FFFFFF;
+      font-weight: 600;
+    }
+
+    .trigger-summary {
+      margin-top: 14px;
+      padding: 12px 14px;
+      border-radius: var(--radius-sm);
+      background: var(--accent-bg);
+      border: 1px solid var(--accent-border);
+      display: grid;
+      grid-template-columns: auto auto minmax(0, 1fr);
+      gap: 16px;
+      align-items: center;
+    }
+
+    .stat-box {
+      padding-right: 16px;
+      border-right: 1px solid var(--accent-border);
+    }
+
+    .stat-k {
+      font-size: 12px;
+      color: var(--accent);
+    }
+
+    .stat-v {
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .trigger-why {
+      font-size: 13.5px;
+      color: var(--ink);
+      line-height: 1.55;
+    }
+
+    .gates-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .gate-card {
+      background: var(--panel);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+      display: grid;
+      grid-template-columns: 74px minmax(0, 1fr) 210px;
+      gap: 16px;
+      align-items: center;
+      transition: opacity 150ms ease, border-color 150ms ease, background-color 150ms ease;
+    }
+
+    .gate-card.is-active {
+      border-color: var(--accent);
+      background: #FFFFFF;
+      box-shadow: inset 4px 0 0 var(--accent);
+    }
+
+    .gate-card.is-dim {
+      opacity: 0.45;
+      background: var(--panel-tint);
+    }
+
+    .gate-num-box {
+      text-align: center;
+      padding: 8px 6px;
+      border-radius: var(--radius-sm);
+      background: var(--panel-alt);
+      border: 1px solid var(--rule);
+    }
+
+    .gate-card.is-active .gate-num-box {
+      background: var(--accent-bg);
+      border-color: var(--accent-border);
+      color: var(--accent);
+    }
+
+    .gate-num {
+      font-family: var(--font-mono);
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    .gate-tag {
+      font-size: 11.5px;
+      color: var(--ink-soft);
+      margin-top: 2px;
+    }
+
+    .gate-body h4 {
+      margin: 0 0 5px;
+      font-size: 16px;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .gate-desc {
+      font-size: 13.5px;
+      color: var(--ink-soft);
+      margin-bottom: 8px;
+      line-height: 1.6;
+    }
+
+    .gate-pair {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 12.5px;
+    }
+
+    .pair-chip {
+      background: var(--panel-tint);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      padding: 2px 8px;
+      color: var(--ink-soft);
+    }
+    .pair-chip strong {
+      color: var(--ink);
+    }
+
+    .gate-metrics {
+      border-left: 1px solid var(--rule);
+      padding-left: 14px;
+      font-size: 13px;
+      color: var(--ink-soft);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .gate-metric-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .gate-metric-row strong {
+      color: var(--ink);
+    }
+
+    /* Module 3: Dual Backend & Playbooks */
+    .split-panel {
+      background: var(--panel);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      padding: 20px;
+      margin-bottom: 16px;
+    }
+
+    .target-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+      gap: 16px;
+      margin-top: 14px;
+      align-items: start;
+    }
+
+    .diagram-box {
+      background: var(--panel-tint);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      padding: 14px;
+    }
+
+    .target-facts {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .fact-item {
+      background: var(--panel-tint);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      font-size: 13.5px;
+      color: var(--ink-soft);
+    }
+
+    .fact-item strong {
+      color: var(--ink);
+      display: block;
+      margin-bottom: 2px;
+    }
+
+    /* Playbook Selector */
+    .playbook-layout {
+      display: grid;
+      grid-template-columns: 270px minmax(0, 1fr);
+      gap: 14px;
+      margin-top: 14px;
+    }
+
+    .playbook-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .pb-btn {
+      text-align: left;
+      background: var(--panel-tint);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      cursor: pointer;
+      transition: background-color 120ms ease, border-color 120ms ease;
+    }
+
+    .pb-btn:hover {
+      background: var(--panel-alt);
+    }
+
+    .pb-btn.active {
+      background: var(--accent-bg);
+      border-color: var(--accent);
+    }
+
+    .pb-btn-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 2px;
+    }
+
+    .pb-btn-sub {
+      font-size: 12px;
+      color: var(--ink-soft);
+    }
+
+    .pb-stage {
+      background: var(--panel-tint);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .pb-stage-title {
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .pb-steps {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .pb-step {
+      background: var(--panel);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      display: grid;
+      grid-template-columns: 28px minmax(0, 1fr);
+      gap: 10px;
+      align-items: start;
+    }
+
+    .pb-step-num {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: var(--accent-bg);
+      border: 1px solid var(--accent-border);
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-top: 1px;
+    }
+
+    .pb-step-text {
+      font-size: 13.5px;
+      color: var(--ink-soft);
+    }
+
+    .pb-step-text strong {
+      color: var(--ink);
+    }
+
+    .pb-guard {
+      background: var(--pass-bg);
+      border: 1px solid var(--pass-border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      font-size: 13.5px;
+      color: var(--ink);
+    }
+
+    /* Comparison 2-col */
+    .compare-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .compare-box {
+      background: var(--panel);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+    }
+
+    .compare-box h4 {
+      margin: 0 0 8px;
+      font-size: 15.5px;
+      color: var(--ink);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .compare-box p {
+      margin: 0 0 8px;
+      font-size: 13.5px;
+      color: var(--ink-soft);
+    }
+
+    /* Module 4: Demo Model Workbench */
+    .demo-lab {
+      background: var(--panel);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+
+    .demo-lab-grid {
+      display: grid;
+      grid-template-columns: 310px minmax(0, 1fr);
+      min-height: 450px;
+    }
+
+    .demo-controls {
+      background: var(--panel-tint);
+      border-right: 1px solid var(--rule);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .demo-controls h4 {
+      margin: 0;
+      font-size: 14.5px;
+      color: var(--ink);
+    }
+
+    .cmd-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .cmd-btn {
+      text-align: left;
+      background: var(--panel);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      padding: 8px 10px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      transition: background-color 120ms ease, border-color 120ms ease;
+    }
+
+    .cmd-btn:hover {
+      background: var(--accent-bg);
+      border-color: var(--accent-border);
+    }
+
+    .cmd-btn.active {
+      background: var(--accent-bg);
+      border-color: var(--accent);
+    }
+
+    .cmd-code {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--accent);
+    }
+
+    .cmd-explain {
+      font-size: 12.5px;
+      color: var(--ink-soft);
+    }
+
+    .custom-input-row {
+      display: flex;
+      gap: 6px;
+      margin-top: 2px;
+    }
+
+    .custom-input {
+      flex: 1;
+      min-width: 0;
+      padding: 7px 9px;
+      border: 1px solid var(--rule-strong);
+      border-radius: var(--radius-sm);
+      font-size: 13px;
+      background: var(--panel);
+      color: var(--ink);
+    }
+
+    .action-btn {
+      background: var(--accent);
+      color: #FFFFFF;
+      border: none;
+      border-radius: var(--radius-sm);
+      padding: 7px 12px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .action-btn:hover {
+      filter: brightness(1.08);
+    }
+
+    .action-btn.secondary {
+      background: var(--panel);
+      color: var(--ink);
+      border: 1px solid var(--rule-strong);
+    }
+
+    .action-btn.secondary:hover {
+      background: var(--panel-alt);
+      filter: none;
+    }
+
+    .demo-viewport {
+      display: flex;
+      flex-direction: column;
+      background: var(--panel);
+    }
+
+    .demo-topbar {
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--rule);
+      background: var(--panel-tint);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .demo-topbar-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .demo-topbar-actions {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .chat-feed {
+      flex: 1;
+      padding: 16px 18px;
+      overflow-y: auto;
+      max-height: 360px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      background: #FAFBF9;
+    }
+
+    .msg-user {
+      align-self: flex-end;
+      max-width: 78%;
+      background: var(--accent);
+      color: #FFFFFF;
+      padding: 8px 13px;
+      border-radius: 10px 10px 2px 10px;
+      font-size: 13.5px;
+    }
+
+    .msg-assistant {
+      align-self: flex-start;
+      width: 100%;
+      max-width: 92%;
+      background: var(--panel);
+      border: 1px solid var(--rule);
+      border-radius: 10px 10px 10px 2px;
+      padding: 12px 14px;
+      font-size: 13.5px;
+      color: var(--ink);
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .ui-subcard {
+      background: var(--panel-tint);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      font-size: 13px;
+    }
+
+    .ui-subcard.warn {
+      background: var(--warn-bg);
+      border-color: var(--warn-border);
+    }
+
+    .ui-subcard.pass {
+      background: var(--pass-bg);
+      border-color: var(--pass-border);
+    }
+
+    .ui-subcard.gap {
+      background: var(--gap-bg);
+      border-color: var(--gap-border);
+    }
+
+    .inline-actions {
+      display: flex;
+      gap: 8px;
+      margin-top: 8px;
+    }
+
+    .mini-btn {
+      padding: 4px 11px;
+      font-size: 12.5px;
+      font-weight: 600;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--rule-strong);
+      background: var(--panel);
+      color: var(--ink);
+      cursor: pointer;
+    }
+    .mini-btn.primary {
+      background: var(--pass);
+      border-color: var(--pass);
+      color: #FFFFFF;
+    }
+    .mini-btn.danger {
+      background: var(--gap-bg);
+      border-color: var(--gap-border);
+      color: var(--gap);
+    }
+
+    .compact-divider {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 4px 0;
+      font-size: 12.5px;
+      color: var(--pass);
+      font-weight: 600;
+    }
+    .compact-divider::before,
+    .compact-divider::after {
+      content: "";
+      flex: 1;
+      height: 1px;
+      background: var(--pass-border);
+    }
+
+    .think-box {
+      border-left: 3px solid var(--rule-strong);
+      padding-left: 10px;
+      color: var(--ink-soft);
+      font-size: 12.5px;
+    }
+
+    .md-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+      margin-top: 6px;
+    }
+    .md-table th, .md-table td {
+      border: 1px solid var(--rule);
+      padding: 4px 8px;
+      text-align: left;
+    }
+    .md-table th {
+      background: var(--panel-alt);
+    }
+
+    .demo-statusbar {
+      border-top: 1px solid var(--rule);
+      background: var(--panel-tint);
+      padding: 10px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12.5px;
+      color: var(--ink-soft);
+    }
+
+    .status-items {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+    }
+
+    .status-items span strong {
+      color: var(--ink);
+    }
+
+    /* Section 4: Iron Rules & Triage Kit */
+    .rules-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+
+    .rule-card {
+      background: var(--panel);
+      border: 1px solid var(--rule);
+      border-top: 3px solid var(--warn);
+      border-radius: var(--radius);
+      padding: 16px;
+    }
+
+    .rule-card h4 {
+      margin: 0 0 8px;
+      font-size: 15.5px;
+      color: var(--ink);
+    }
+
+    .rule-card p {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--ink-soft);
+      line-height: 1.65;
+    }
+
+    .triage-box {
+      background: var(--panel);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+    }
+
+    .triage-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 12px 0;
+    }
+
+    .triage-viewer {
+      background: var(--panel-tint);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      padding: 14px 16px;
+      font-size: 13.5px;
+      color: var(--ink-soft);
+    }
+
+    .triage-viewer h5 {
+      margin: 0 0 6px;
+      font-size: 14.5px;
+      color: var(--ink);
+    }
+
+    /* Module 5: Roadmap */
+    .phase-nav {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .phase-btn {
+      text-align: left;
+      background: var(--panel);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      padding: 12px 13px;
+      cursor: pointer;
+      transition: background-color 120ms ease, border-color 120ms ease;
+    }
+
+    .phase-btn:hover {
+      background: var(--panel-alt);
+    }
+
+    .phase-btn.active {
+      background: var(--accent-bg);
+      border-color: var(--accent);
+      box-shadow: inset 0 3px 0 var(--accent);
+    }
+
+    .phase-step {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--accent);
+      margin-bottom: 3px;
+    }
+
+    .phase-name {
+      font-size: 14.5px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .phase-time {
+      font-size: 12px;
+      color: var(--ink-faint);
+      margin-top: 3px;
+    }
+
+    .phase-panel {
+      background: var(--panel);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+    }
+
+    .phase-panel-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding-bottom: 12px;
+      margin-bottom: 14px;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .phase-panel-title {
+      font-size: 17px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .phase-cols {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .phase-col {
+      background: var(--panel-tint);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      padding: 12px 14px;
+      font-size: 13.5px;
+      color: var(--ink-soft);
+    }
+
+    .phase-col strong {
+      display: block;
+      color: var(--ink);
+      margin-bottom: 4px;
+    }
+
+    .cmd-strip {
+      margin-top: 14px;
+      padding: 10px 14px;
+      background: var(--panel-alt);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 13px;
+    }
+
+    .footer-note {
+      margin-top: 20px;
+      padding: 14px 18px;
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      background: var(--panel);
+      font-size: 13.5px;
+      color: var(--ink-soft);
+    }
+
+    /* Responsive Mobile */
+    @media (max-width: 960px) {
+      .shell {
+        grid-template-columns: 1fr;
+      }
+      .toc {
+        position: sticky;
+        top: 0;
+        height: auto;
+        z-index: 20;
+        border-right: none;
+        border-bottom: 1px solid var(--rule);
+        padding: 10px 14px;
+        flex-direction: row;
+        align-items: center;
+        gap: 12px;
+        overflow-x: auto;
+        background: rgba(249, 250, 248, 0.96);
+      }
+      .toc-brand, .toc-legend {
+        display: none;
+      }
+      .toc-list {
+        flex-direction: row;
+        white-space: nowrap;
+      }
+      .toc-link {
+        border-left: none;
+        border-bottom: 2px solid transparent;
+        padding: 5px 10px;
+      }
+      .toc-link.active {
+        border-bottom-color: var(--accent);
+      }
+      .main {
+        padding: 20px 16px 60px;
+      }
+      .thesis-grid,
+      .xray-grid,
+      .xray-cols,
+      .target-grid,
+      .playbook-layout,
+      .compare-grid,
+      .demo-lab-grid,
+      .rules-grid,
+      .phase-nav,
+      .phase-cols {
+        grid-template-columns: 1fr;
+      }
+      .gate-card {
+        grid-template-columns: 1fr;
+      }
+      .gate-metrics {
+        border-left: none;
+        border-top: 1px solid var(--rule);
+        padding-left: 0;
+        padding-top: 10px;
+      }
+      .trigger-summary {
+        grid-template-columns: 1fr;
+      }
+      .stat-box {
+        border-right: none;
+        border-bottom: 1px solid var(--accent-border);
+        padding-right: 0;
+        padding-bottom: 8px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <!-- Left Navigation -->
+    <aside class="toc" aria-label="章节导航">
+      <div class="toc-brand">
+        <div class="toc-brand-title">Runko 全项目 E2E 方案</div>
+        <div class="toc-brand-sub">大白话交互图解版</div>
+      </div>
+      <ul class="toc-list" id="tocList">
+        <li><a class="toc-link active" href="#sec-xray">总览与现状体检</a></li>
+        <li><a class="toc-link" href="#sec-gates">四道质检关（怎么触发）</a></li>
+        <li><a class="toc-link" href="#sec-browser">真浏览器怎么测双后端</a></li>
+        <li><a class="toc-link" href="#sec-demo">秘密武器：听话的假大脑</a></li>
+        <li><a class="toc-link" href="#sec-live">真机夜间抽检与排查现场</a></li>
+        <li><a class="toc-link" href="#sec-roadmap">分四步稳妥落地</a></li>
+      </ul>
+      <div class="toc-legend" aria-label="图例说明">
+        <div class="legend-row"><span class="dot pass"></span><span>已经测得很扎实</span></div>
+        <div class="legend-row"><span class="dot warn"></span><span>测了半截 / 目前靠人肉</span></div>
+        <div class="legend-row"><span class="dot gap"></span><span>目前全空白（最该补）</span></div>
+      </div>
+    </aside>
+
+    <!-- Main Reading Area -->
+    <main class="main">
+      <!-- Section 0: Hero & X-Ray -->
+      <section class="section" id="sec-xray">
+        <div class="hero">
+          <div class="hero-top">
+            <h1>不是推倒重来，而是把整个项目编成「四道质检关」</h1>
+            <span class="pill pass">日常零花钱 · 夜间真云兜底</span>
+          </div>
+          <p class="hero-lead">
+            把 Runko 想象成造一辆汽车：发动机、变速箱和四个轮子，咱们厂里原本测得已经很硬核了；
+            现在最缺的是<strong>「让真人坐进驾驶室踩油门」的真浏览器测试</strong>，以及把散在各处的检查按成本分成四道关。
+            核心做法就一句话：<strong>白天用「真代码 + 假大脑」免费抓出 95% 的工程 Bug，半夜再用「真大模型 + 真云沙盒」定时巡检 5% 的外部变化。</strong>
+          </p>
+          <div class="thesis-grid">
+            <div class="thesis-box">
+              <div class="thesis-title">为什么不能全靠真 AI 跑测试？</div>
+              <div class="thesis-desc">真大模型花钱、慢、而且今天回东明天回西。白天每提交一行代码都让真模型跑几十遍，钱包和耐心都受不了。</div>
+            </div>
+            <div class="thesis-box">
+              <div class="thesis-title">为什么单元测试再高也会翻车？</div>
+              <div class="thesis-desc">零件各自合格，拼到浏览器里照样可能「方向盘不认油门」。真浏览器刷新重连、跨域校验这些坑，只有真打开网页才抓得住。</div>
+            </div>
+            <div class="thesis-box">
+              <div class="thesis-title">这套方案最划算的地方在哪？</div>
+              <div class="thesis-desc">只改一个小文件——升级现有的「演示模型」，就能让同一套浏览器测试同时验 Node 版和 Cloudflare 版，一分钱不花。</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="xray-wrap">
+          <div class="xray-head">
+            <h3>互动体检图：点一点项目里的 6 块拼图，看哪块结实、哪块漏风</h3>
+            <span class="xray-hint">点击任意卡片查看详情</span>
+          </div>
+
+          <div class="xray-grid" id="xrayGrid">
+            <button type="button" class="xray-tile status-pass active" data-part="sdk">
+              <div class="xray-tile-top">
+                <span class="xray-tile-name">1. 引擎内核与文件工具</span>
+                <span class="pill pass">已结实</span>
+              </div>
+              <div class="xray-tile-sub">核心状态机、文件读写、三家云沙盒接口接线</div>
+            </button>
+
+            <button type="button" class="xray-tile status-pass" data-part="db">
+              <div class="xray-tile-top">
+                <span class="xray-tile-name">2. 四大真数据库一致性</span>
+                <span class="pill pass">已结实</span>
+              </div>
+              <div class="xray-tile-sub">SQLite、Postgres、MySQL、MongoDB 真库实测</div>
+            </button>
+
+            <button type="button" class="xray-tile status-warn" data-part="node">
+              <div class="xray-tile-top">
+                <span class="xray-tile-name">3. Node 多进程与 Docker 集群</span>
+                <span class="pill warn">缺浏览器</span>
+              </div>
+              <div class="xray-tile-sub">杀进程交权、挂起恢复、5 副本滚动下线都有测</div>
+            </button>
+
+            <button type="button" class="xray-tile status-warn" data-part="cf">
+              <div class="xray-tile-top">
+                <span class="xray-tile-name">4. Cloudflare 会话对象服务端</span>
+                <span class="pill warn">缺真前端</span>
+              </div>
+              <div class="xray-tile-sub">后端接口和对象重启唤醒测过了，但没接过真网页</div>
+            </button>
+
+            <button type="button" class="xray-tile status-gap" data-part="web">
+              <div class="xray-tile-top">
+                <span class="xray-tile-name">5. 真浏览器前后端全链路</span>
+                <span class="pill gap">最大漏风</span>
+              </div>
+              <div class="xray-tile-sub">目前全是假浏览器单测，真网页交互只能靠人点</div>
+            </button>
+
+            <button type="button" class="xray-tile status-warn" data-part="cloud">
+              <div class="xray-tile-top">
+                <span class="xray-tile-name">6. 真大模型与三家真云沙盒</span>
+                <span class="pill warn">靠人肉跑</span>
+              </div>
+              <div class="xray-tile-sub">真机检查有效，但每次靠手动跑，有的还会改真仓库</div>
+            </button>
+          </div>
+
+          <div class="xray-detail" id="xrayDetail" aria-live="polite"></div>
+        </div>
+      </section>
+
+      <!-- Section 1: 4 Gates + Trigger Simulator -->
+      <section class="section" id="sec-gates">
+        <div class="section-head">
+          <h2>四道质检关：不同改动跑不同关卡，又快又省钱</h2>
+          <span class="section-tag">按成本和速度分层</span>
+        </div>
+        <p class="prose">
+          很多人补 E2E 容易犯一个错：把所有测试塞进一个大包里，结果跑一趟要二十分钟还老是莫名其妙失败。
+          更好的做法是像汽车出厂那样设<strong>四道关</strong>——小改跑前两关，合主干跑前三关，半夜才放第四关出去跑真云真车路试。
+        </p>
+
+        <div class="trigger-bar">
+          <div class="trigger-label">试一试：选一种你平常改代码的场景，看看系统会自动启动哪几关？</div>
+          <div class="btn-group" id="triggerButtons">
+            <button type="button" class="seg-btn active" data-trigger="web">改了前端聊天界面</button>
+            <button type="button" class="seg-btn" data-trigger="engine">改了引擎内核 / 自动压缩</button>
+            <button type="button" class="seg-btn" data-trigger="cf">改了 Cloudflare 服务端</button>
+            <button type="button" class="seg-btn" data-trigger="main">代码合进主分支</button>
+            <button type="button" class="seg-btn" data-trigger="nightly">每天凌晨 / 发版前</button>
+          </div>
+          <div class="trigger-summary" id="triggerSummary" aria-live="polite"></div>
+        </div>
+
+        <div class="gates-stack" id="gatesStack">
+          <div class="gate-card is-active" data-gate="L1">
+            <div class="gate-num-box">
+              <div class="gate-num">L1</div>
+              <div class="gate-tag">零件联调</div>
+            </div>
+            <div class="gate-body">
+              <h4>第 1 关：内核、真数据库与双进程基础测试 <span class="pill pass">已基本齐备</span></h4>
+              <div class="gate-desc">不用开浏览器，直接让核心代码真连四大数据库、真起双进程，或者在本地模拟的 Cloudflare 环境里跑完核心逻辑（包括跨轮、挂起恢复、自动压缩触发等）。</div>
+              <div class="gate-pair">
+                <span class="pair-chip"><strong>真东西：</strong>核心代码、四家真数据库、双 Node 进程</span>
+                <span class="pair-chip"><strong>替身：</strong>假沙盒 / 演示模型</span>
+              </div>
+            </div>
+            <div class="gate-metrics">
+              <div class="gate-metric-row"><span>跑一次耗时</span><strong>几十秒</strong></div>
+              <div class="gate-metric-row"><span>每次花费</span><strong>¥0（免费）</strong></div>
+              <div class="gate-metric-row"><span>何时跑</span><strong>每次提代码必跑</strong></div>
+            </div>
+          </div>
+
+          <div class="gate-card is-active" data-gate="L2">
+            <div class="gate-num-box">
+              <div class="gate-num">L2</div>
+              <div class="gate-tag">真车上台</div>
+            </div>
+            <div class="gate-body">
+              <h4>第 2 关：真浏览器全栈测试 <span class="pill gap">本方案头号要补</span></h4>
+              <div class="gate-desc">打开一个真正的无界面浏览器，像真人用户一样注册、发消息、看到文字流式吐出来、中途点刷新、审批命令、切黑夜模式。写一份测试剧本，同时能接 Node 版和 Cloudflare 版两个后端。</div>
+              <div class="gate-pair">
+                <span class="pair-chip"><strong>真东西：</strong>真浏览器 + 真前端 + 真服务端 + 真账本库</span>
+                <span class="pair-chip"><strong>替身：</strong>升级版演示模型 + 本地沙盒</span>
+              </div>
+            </div>
+            <div class="gate-metrics">
+              <div class="gate-metric-row"><span>跑一次耗时</span><strong>1 ~ 2 分钟</strong></div>
+              <div class="gate-metric-row"><span>每次花费</span><strong>¥0（免费）</strong></div>
+              <div class="gate-metric-row"><span>何时跑</span><strong>每次 PR 跑 Node；主分支双端齐跑</strong></div>
+            </div>
+          </div>
+
+          <div class="gate-card is-dim" data-gate="L3">
+            <div class="gate-num-box">
+              <div class="gate-num">L3</div>
+              <div class="gate-tag">破坏抗压</div>
+            </div>
+            <div class="gate-body">
+              <h4>第 3 关：多副本故障注入集群测试 <span class="pill pass">已有 4 套，小幅增强</span></h4>
+              <div class="gate-desc">用容器拉起负载均衡网关、5 台服务器副本、真数据库和真广播消息队列。正聊着天突然拔掉一台机器电源，看另一台能不能无缝接过去。后续只补 1~2 条「连着真浏览器看是否断流」的用例。</div>
+              <div class="gate-pair">
+                <span class="pair-chip"><strong>真东西：</strong>多容器副本 + 负载均衡 + Postgres + Redis</span>
+                <span class="pair-chip"><strong>替身：</strong>演示模型 + 本地沙盒</span>
+              </div>
+            </div>
+            <div class="gate-metrics">
+              <div class="gate-metric-row"><span>跑一次耗时</span><strong>3 ~ 5 分钟</strong></div>
+              <div class="gate-metric-row"><span>每次花费</span><strong>¥0（免费）</strong></div>
+              <div class="gate-metric-row"><span>何时跑</span><strong>改动引擎 / 服务端或合主干时</strong></div>
+            </div>
+          </div>
+
+          <div class="gate-card is-dim" data-gate="L4">
+            <div class="gate-num-box">
+              <div class="gate-num">L4</div>
+              <div class="gate-tag">真实路试</div>
+            </div>
+            <div class="gate-body">
+              <h4>第 4 关：真模型 + 三家真云沙盒夜间冒烟 <span class="pill warn">需收口防误伤</span></h4>
+              <div class="gate-desc">连上真正的在线大模型和三家真云沙盒，专门检查「云厂商昨天是不是偷偷改了返回格式」「模型还能不能老实按要求输出」。只做幂等无害动作，跑完强行检查云上没有留下垃圾账单。</div>
+              <div class="gate-pair">
+                <span class="pair-chip"><strong>真东西：</strong>全真（真大模型 + 三家真云容器）</span>
+                <span class="pair-chip"><strong>替身：</strong>无</span>
+              </div>
+            </div>
+            <div class="gate-metrics">
+              <div class="gate-metric-row"><span>跑一次耗时</span><strong>2 ~ 5 分钟</strong></div>
+              <div class="gate-metric-row"><span>每次花费</span><strong>极低可控预算</strong></div>
+              <div class="gate-metric-row"><span>何时跑</span><strong>凌晨定时 / 发版前手动</strong></div>
+            </div>
+          </div>
+        </div>
+
+        <details class="tech-drawer">
+          <summary>查看对应文件与现有自动化配置</summary>
+          <div class="drawer-body">
+            <ul>
+              <li>L1 对应现有工作流：<code>.github/workflows/ci.yml</code>（跑 <code>pnpm -r build/typecheck/test</code>、Postgres / MySQL / MongoDB 契约测试、Node 双进程 E2E、Cloudflare <code>workerd</code> 测试）。</li>
+              <li>L2 是我们要新建的根工作区成员 <code>e2e/</code>（包名 <code>@runko/e2e</code>），使用 Playwright。</li>
+              <li>L3 对应现有工作流：<code>.github/workflows/cluster-e2e.yml</code>（4 套并行：<code>test:cluster</code>、<code>test:cluster-handover</code>、<code>test:cluster-console</code>、<code>test:lab</code>）。</li>
+              <li>L4 计划新建为独立工作流 <code>.github/workflows/live-smoke.yml</code>（使用 <code>schedule</code> + <code>workflow_dispatch</code>，不绑定 PR 阻塞合并）。</li>
+            </ul>
+          </div>
+        </details>
+      </section>
+
+      <!-- Section 2: L2 Dual-Backend & 6 Core Playbooks -->
+      <section class="section" id="sec-browser">
+        <div class="section-head">
+          <h2>重点补齐第 2 关：同一套浏览器剧本，同时验两套后端</h2>
+          <span class="section-tag">L2 怎么省一半力气</span>
+        </div>
+        <p class="prose">
+          咱们的前端网页，未来既要跑在 Node 服务器上，又要打包塞进 Cloudflare Worker 里运行。
+          如果给两边各写一套浏览器测试，工作量直接翻倍。正确姿势是在根目录建一个独立的测试包，
+          <strong>把「测试剧本」写死一遍，只靠切换背后的「启动目标」，就能让同一批真浏览器用例轮流打通 Node 版、Cloudflare 本地版甚至 Docker 集群。</strong>
+        </p>
+
+        <div class="split-panel">
+          <div class="trigger-label">切换测试目标：看看同一批浏览器用例怎么安全地「不撞车」切换后端</div>
+          <div class="btn-group" id="targetButtons">
+            <button type="button" class="seg-btn active" data-target="node">Node 单机版（每次 PR 主力）</button>
+            <button type="button" class="seg-btn" data-target="cf">Cloudflare 本地模拟版（合入必跑）</button>
+            <button type="button" class="seg-btn" data-target="cluster">Node 多副本集群版（高风险加跑）</button>
+          </div>
+          <div class="target-grid" id="targetDisplay" aria-live="polite"></div>
+
+          <details class="tech-drawer">
+            <summary>查看具体端口隔离与自动跳过机制（给写代码时参考）</summary>
+            <div class="drawer-body">
+              <ul>
+                <li>遵守项目「绝对不碰你本地常驻 dev server」的规则：Playwright 测试全部使用隔离的 <code>41xx</code> 端口与临时目录（<code>mkdtempSync</code>），测试结束后自动清理进程和临时库文件，完全不碰本地常用的 <code>3900</code> 和 <code>5173</code>。</li>
+                <li>测试前先调一次后端的能力接口 <code>GET /api/chat/config</code>：如果返回 <code>clusterConsole: false</code>（比如 Cloudflare 版和单机版），集群控制台相关用例自动标记 <code>test.skip</code>，不用写两套分支代码。</li>
+              </ul>
+            </div>
+          </details>
+        </div>
+
+        <div class="split-panel">
+          <div class="trigger-label">克制而精准：第一批只需写这 6 组「非真浏览器测不到」的核心剧本</div>
+          <p class="prose" style="margin-bottom: 10px; font-size: 13.5px;">
+            不要把按钮长啥样、表单怎么校验这种单元测试能干的活搬进浏览器。这 6 组剧本总共十几条用例，1~2 分钟跑完，专门守住最容易在真实网页里暴雷的边界：
+          </p>
+
+          <div class="playbook-layout">
+            <div class="playbook-list" id="playbookList">
+              <button type="button" class="pb-btn active" data-pb="0">
+                <div class="pb-btn-title">1. 注册登录与刷新保活</div>
+                <div class="pb-btn-sub">守住 Cookie、跨域来源与权限墙</div>
+              </button>
+              <button type="button" class="pb-btn" data-pb="1">
+                <div class="pb-btn-title">2. 边生成边刷新（断线续传）</div>
+                <div class="pb-btn-sub">曾在这里揪出 React 导致页面卡死的真坑</div>
+              </button>
+              <button type="button" class="pb-btn" data-pb="2">
+                <div class="pb-btn-title">3. 审批与提问卡片（半途刷新）</div>
+                <div class="pb-btn-sub">停在待批时重开网页，依然能点并跑完</div>
+              </button>
+              <button type="button" class="pb-btn" data-pb="3">
+                <div class="pb-btn-title">4. 待发队列、紧急停止与插话</div>
+                <div class="pb-btn-sub">AI 正在干活时排队、喊停、中途改主意</div>
+              </button>
+              <button type="button" class="pb-btn" data-pb="4">
+                <div class="pb-btn-title">5. 双窗口实时同步与复杂排版</div>
+                <div class="pb-btn-sub">两个网页看同一会话 + 代码块表格不遮挡</div>
+              </button>
+              <button type="button" class="pb-btn" data-pb="5">
+                <div class="pb-btn-title">6. 自动压缩分隔卡与历史回放</div>
+                <div class="pb-btn-sub">聊天过长整理笔记后，历史和刷新回放全对账</div>
+              </button>
+            </div>
+
+            <div class="pb-stage" id="playbookStage" aria-live="polite"></div>
+          </div>
+        </div>
+
+        <div class="compare-grid">
+          <div class="compare-box">
+            <h4>Playwright <span class="pill accent">CI 里的铁面守门员</span></h4>
+            <p><strong>干什么用：</strong>写进仓库自动化跑，每次提代码或合并时自动拦住回归 Bug。</p>
+            <p><strong>为什么选它：</strong>自带元素等出现再点（不容易随机抽风）、原生支持切换 Node/Cloudflare 两套环境、一旦失败会录下像行车记录仪一样的「逐帧回放文件」，几秒定位原因。</p>
+          </div>
+          <div class="compare-box">
+            <h4>agent-browser <span class="pill warn">开发期的随手探路兵</span></h4>
+            <p><strong>干什么用：</strong>刚做完一个新页面时，临时让 AI 打开真实网页逛一逛、看排版漂不漂亮、点点有没有哪里别扭。</p>
+            <p><strong>两者怎么配合：</strong>探路时一旦发现一个隐藏新坑（比如某次顺手发现输入框和列表重叠了），修完之后，<strong>顺手把它写成一条 Playwright 用例锁进仓库</strong>，保证这辈子不复发。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 3: Secret Weapon - Upgraded Demo Model Workbench -->
+      <section class="section" id="sec-demo">
+        <div class="section-head">
+          <h2>秘密武器：升级「假大脑」，一分钱不花测遍所有花活</h2>
+          <span class="section-tag">全方案性价比最高的改动</span>
+        </div>
+        <p class="prose">
+          仓库里原本已经有一个零花钱的<strong>演示模型</strong>（不用联网、不配任何密钥就能回话），
+          但它现在太老实了，只认识 <code>run:</code>（跑命令）和 <code>ask:</code>（向人提问），别的复杂场景都演不出来。
+          咱们只要给它多加几句「暗号指令」，<strong>就能让假大脑在几百毫秒内、百分之百稳定地演完平时要花几块钱包几分钟才能等到的棘手情况。</strong>
+        </p>
+
+        <div class="demo-lab">
+          <div class="demo-lab-grid">
+            <div class="demo-controls">
+              <h4>点左边的暗号指令，直接发给右边的假大脑体验：</h4>
+              <div class="cmd-list" id="demoCmdList">
+                <button type="button" class="cmd-btn active" data-cmd="run: echo hello">
+                  <span class="cmd-code">run: echo hello</span>
+                  <span class="cmd-explain">【现有】弹出命令审批卡，点允许后跑本地沙盒</span>
+                </button>
+                <button type="button" class="cmd-btn" data-cmd="ask: 选方案A还是B？">
+                  <span class="cmd-code">ask: 选方案A还是B？</span>
+                  <span class="cmd-explain">【现有】弹出提问卡片，等用户作答再继续</span>
+                </button>
+                <button type="button" class="cmd-btn" data-cmd="slow: 250 慢慢流式吐出一长段文字用来测刷新">
+                  <span class="cmd-code">slow: 250 一段慢流文本</span>
+                  <span class="cmd-explain">【新增】故意放慢语速，方便中途点刷新测断线续传</span>
+                </button>
+                <button type="button" class="cmd-btn" data-cmd="steps: 3">
+                  <span class="cmd-code">steps: 3</span>
+                  <span class="cmd-explain">【新增】连续走 3 步工具调用，测多步进度与中途插话</span>
+                </button>
+                <button type="button" class="cmd-btn" data-cmd="usage: 120000">
+                  <span class="cmd-code">usage: 120000</span>
+                  <span class="cmd-explain">【新增】假装本步吃满字数，1 秒稳定触发自动压缩</span>
+                </button>
+                <button type="button" class="cmd-btn" data-cmd="error: overflow">
+                  <span class="cmd-code">error: overflow</span>
+                  <span class="cmd-explain">【新增】模拟上游报错超限，验收溢出兜底与熔断</span>
+                </button>
+                <button type="button" class="cmd-btn" data-cmd="markdown:">
+                  <span class="cmd-code">markdown:</span>
+                  <span class="cmd-explain">【新增】稳定吐出思考过程 + 代码块 + 表格验排版</span>
+                </button>
+              </div>
+
+              <div>
+                <div style="font-size: 12.5px; color: var(--ink-soft); margin-bottom: 4px;">也可以自己随便打一句试试：</div>
+                <div class="custom-input-row">
+                  <input type="text" class="custom-input" id="demoInput" value="run: echo hello" aria-label="输入测试指令" />
+                  <button type="button" class="action-btn" id="demoSendBtn">发送</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="demo-viewport">
+              <div class="demo-topbar">
+                <span class="demo-topbar-title">模拟网页聊天窗口（背后挂着演示模型）</span>
+                <div class="demo-topbar-actions">
+                  <button type="button" class="action-btn secondary" id="demoReloadBtn">模拟点浏览器刷新</button>
+                  <button type="button" class="action-btn secondary" id="demoClearBtn">清空重来</button>
+                </div>
+              </div>
+              <div class="chat-feed" id="demoChatFeed" aria-live="polite"></div>
+              <div class="demo-statusbar" id="demoStatusBar"></div>
+            </div>
+          </div>
+        </div>
+
+        <details class="tech-drawer">
+          <summary>查看演示模型改造位置与安全边界</summary>
+          <div class="drawer-body">
+            <ul>
+              <li>只需修改共用层的 <code>apps/chat-shared/src/agent/demo-model.ts</code>，扩展 <code>parseDemoCommand()</code> 的解析规则，完全不影响真实大模型（<code>@ai-sdk/deepseek</code> 等）的调用代码。</li>
+              <li>注意在集群 E2E 环境变量里必须像现有 <code>cluster.e2e.test.ts</code> 一样显式清空真实模型 Key，防止谁本地壳里正好设了密钥而意外真花钱去跑集群。</li>
+            </ul>
+          </div>
+        </details>
+      </section>
+
+      <!-- Section 4: L4 Nightly Smoke Rules & Triage Kit -->
+      <section class="section" id="sec-live">
+        <div class="section-head">
+          <h2>第 4 关怎么不烧钱？外加「CI 挂了不再抓瞎」三件套</h2>
+          <span class="section-tag">真云安全网与排错工具箱</span>
+        </div>
+        <p class="prose">
+          全套方案里，只有第 4 关会真正连上网花真钱。以前靠人在本地跑真机检查时，其实踩过两次真实的教训：
+          一次是云沙盒默认开了「持久化快照」，跑完差点按月多交钱；另一次是一个真实项目的演示脚本，每跑一遍就会往你真仓库里开一个新 PR。
+          把第 4 关搬进夜间自动化之前，必须先立死下面<strong>三条铁律</strong>：
+        </p>
+
+        <div class="rules-grid">
+          <div class="rule-card">
+            <h4>铁律 1：只做「跑完能复原」的事</h4>
+            <p>夜间任务严禁操作真实业务仓库、发真邮件或创建不可撤销的线上数据（例如过去手动验收用的「给真项目开 PR」脚本绝不进定时任务），只测读写沙盒、调工具、压缩摘要这类干完就销毁的闭环。</p>
+          </div>
+          <div class="rule-card">
+            <h4>铁律 2：沙盒强制限时，走前查账清零</h4>
+            <p>每台临时云沙盒一创建就戴上「5 分钟自毁定时器 + 不留快照」，无论测试成功还是半路报错退出，收尾都必须再查一次云端清单，<strong>强制断言残留沙盒数为 0</strong>，彻底防漏网账单。</p>
+          </div>
+          <div class="rule-card">
+            <h4>铁律 3：出事只报信，不卡白天写代码</h4>
+            <p>第 4 关安排在半夜定时跑或发版前手动点。就算半夜发现哪家云服务商临时抽风，只会发通知提醒排查，绝对不会导致白天所有人的代码全卡住合不进主干。</p>
+          </div>
+        </div>
+
+        <div class="triage-box">
+          <div class="trigger-label">如果半夜或 CI 真报错了怎么办？点开看自动打包好的「失败现场三件套」</div>
+          <p class="prose" style="font-size: 13.5px; margin-bottom: 8px;">
+            此外，所有浏览器用例都会默认装上一只「无声哨兵」——只要页面里出现任何未捕获的报错或控制台红字错误，哪怕表面看起来跑通了，这条测试也立刻判失败，绝不放过静默 Bug。
+          </p>
+          <div class="triage-tabs" id="triageTabs">
+            <button type="button" class="seg-btn active" data-triage="trace">1. 逐帧录像回放（Trace）</button>
+            <button type="button" class="seg-btn" data-triage="shot">2. 翻车当刻截图</button>
+            <button type="button" class="seg-btn" data-triage="logs">3. 前后端合并时间线日志</button>
+          </div>
+          <div class="triage-viewer" id="triageViewer" aria-live="polite"></div>
+        </div>
+      </section>
+
+      <!-- Section 5: 4-Step Roadmap -->
+      <section class="section" id="sec-roadmap">
+        <div class="section-head">
+          <h2>分四步稳妥落地：先堵最大的漏风口，每步都立刻见效</h2>
+          <span class="section-tag">实施路线图</span>
+        </div>
+        <p class="prose">
+          千万不要停下手头所有活花两周憋一套大工程。按投入产出比从高到低拆成四步，每干完一步都能独立交工、立刻生效。点下面四个阶段看清每步干啥：
+        </p>
+
+        <div class="phase-nav" id="phaseNav">
+          <button type="button" class="phase-btn active" data-phase="0">
+            <div class="phase-step">第 1 步（最值当）</div>
+            <div class="phase-name">补上 Node 版真浏览器主力</div>
+            <div class="phase-time">约 1 ~ 2 天</div>
+          </button>
+          <button type="button" class="phase-btn" data-phase="1">
+            <div class="phase-step">第 2 步</div>
+            <div class="phase-name">零重写拉通 Cloudflare 版</div>
+            <div class="phase-time">约 2 ~ 3 天</div>
+          </button>
+          <button type="button" class="phase-btn" data-phase="2">
+            <div class="phase-step">第 3 步</div>
+            <div class="phase-name">升级假大脑 + 覆盖压缩与集群</div>
+            <div class="phase-time">约 2 ~ 3 天</div>
+          </button>
+          <button type="button" class="phase-btn" data-phase="3">
+            <div class="phase-step">第 4 步</div>
+            <div class="phase-name">收口夜间真云真模型冒烟</div>
+            <div class="phase-time">约 1 ~ 2 天</div>
+          </button>
+        </div>
+
+        <div class="phase-panel" id="phasePanel" aria-live="polite"></div>
+
+        <div class="footer-note">
+          <strong>一句话总结这套方案：</strong>
+          平时写代码靠 <strong>L1 + L2（零花费、1~2 分钟抓全前后端）</strong> 保驾护航；合代码进主干由 <strong>L3（真多副本拔网线）</strong> 守住高可用；发版前和每天半夜让 <strong>L4（真云真模型带清零审计）</strong> 检查外部兼容——既不拖慢每天的开发节奏，也不用再提心吊胆靠人肉点网页。
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // =========================================================
+      // 1. Scrollspy for Sidebar TOC
+      // =========================================================
+      const tocLinks = Array.from(document.querySelectorAll('#tocList .toc-link'));
+      const sections = Array.from(document.querySelectorAll('main > section.section'));
+
+      function updateActiveToc() {
+        const scrollPos = window.scrollY + 120;
+        let currentId = sections[0] ? sections[0].id : '';
+        for (const sec of sections) {
+          if (sec.offsetTop <= scrollPos) {
+            currentId = sec.id;
+          }
+        }
+        for (const link of tocLinks) {
+          const match = link.getAttribute('href') === '#' + currentId;
+          link.classList.toggle('active', match);
+        }
+      }
+      window.addEventListener('scroll', updateActiveToc, { passive: true });
+      updateActiveToc();
+
+      // =========================================================
+      // 2. Module 1: X-Ray Grid Data & Renderer
+      // =========================================================
+      const XRAY_DATA = {
+        sdk: {
+          title: '1. 引擎内核与文件工具',
+          pillClass: 'pass',
+          pillText: '底座很稳',
+          now: '所有核心包单元测试覆盖率都卡在 90% 以上；三大云沙盒适配器也都用模拟沙盒走通了「调用命令 + 文件旁路写入失效」的完整闭环。',
+          pitfall: '以后新增复杂功能（比如刚设计的自动压缩、异常兜底重试）时，容易只测单个函数，漏掉在「多轮交接」「中途挂起」下的联动反应。',
+          plan: '继续留在第 1 关（L1）：以后每上一个核心新能力，都必须补一条「核心引擎 + 真实账本」跨多轮的联合用例。',
+          drawer: '涉及核心测试：<code>packages/core/test/</code>、<code>packages/agent/test/</code>、<code>packages/sandbox-{e2b,vercel,cloudflare}/test/e2e.test.ts</code>'
+        },
+        db: {
+          title: '2. 四大真数据库一致性',
+          pillClass: 'pass',
+          pillText: '底座很稳',
+          now: '有一套统一的一致性考卷，每次提交代码时都会在 CI 里拉起真 Postgres、真 MySQL、真 MongoDB 和本地 SQLite 实考一遍，保证四家行为一模一样。',
+          pitfall: '数据库层最容易出现「本地 SQLite 跑得好好的，一上 Postgres 就因为字段类型或锁冲突报错」的差异。这套考卷基本把这类坑堵死了。',
+          plan: '保持现状不动它，它已经是第 1 关（L1）里最可靠的一道铁门；后续新加的字段和账本动作继续往这套考卷里补题即可。',
+          drawer: '统一考卷包：<code>packages/conformance/</code>；在 <code>.github/workflows/ci.yml</code> 中挂载真实数据库容器执行。'
+        },
+        node: {
+          title: '3. Node 多进程与 Docker 集群',
+          pillClass: 'warn',
+          pillText: '缺真浏览器视角',
+          now: '你们已经写了两套真进程测试（直接发 <code>kill -9</code> 看另一台能否把挂起任务接着跑完），还配了 4 套并行的 Docker Compose 真实集群演练。',
+          pitfall: '目前是用脚本模拟发请求和收 WebSocket 帧，虽然能保证服务端和数据库没错，但「真正的网页 UI 在服务器瞬间切换时画面会不会闪退或断流」还没用真浏览器验证过。',
+          plan: '保留现有 4 套强大剧本作为第 3 关（L3），只用多补 1~2 条用真实 Playwright 浏览器连着集群做节点下线的用例就够了。',
+          drawer: '对应测试：<code>apps/node-server/test/e2e/multi-replica.e2e.test.ts</code>、<code>suspend-resume.e2e.test.ts</code>、<code>cluster.e2e.test.ts</code> 等。'
+        },
+        cf: {
+          title: '4. Cloudflare 会话对象服务端',
+          pillClass: 'warn',
+          pillText: '没接过真前端',
+          now: '已经在 Cloudflare 真实运行环境引擎（<code>workerd</code>）里验证过所有接口、D1 数据库回写、以及会话对象被平台强行重启后靠定时闹钟自己擦屁股恢复。',
+          pitfall: '测试里没有加载真正的静态网页，一直靠人工调接口验证。同一份网页到底能不能在 Node 版和 Cloudflare 版上毫无差别地丝滑运行，目前没有自动化保证。',
+          plan: '在第 2 关（L2）里把编译好的前端静态文件挂进 Cloudflare 本地模拟服务端，让同一份浏览器用例也来跑一遍 Cloudflare！',
+          drawer: '现有后端测试：<code>apps/cloudflare-server/test/routes.test.ts</code> 与 <code>conversation-object.test.ts</code>。'
+        },
+        web: {
+          title: '5. 真浏览器前后端全链路',
+          pillClass: 'gap',
+          pillText: '头号要补的盲区',
+          now: '前端只有组件级别的假环境单元测试（在内存里模拟出一个假网页），没有任何真打开 Chrome 的自动化端到端测试。',
+          pitfall: '真实教训历历在目：之前人工拿真浏览器点过一回，当场就揪出 2 个单测根本抓不到的真 Bug——① 端口不一致导致登录被安全策略 403 拦下；② React 开发期严格模式连跑两次请求，把中断信号当成真报错，导致网页永远卡在加载失败页。',
+          plan: '本方案头号重点：新建独立 <code>e2e/</code> 测试包，引入 Playwright 跑真浏览器，用极精简的 6 组核心用户旅程守住底线，每次提 PR 1~2 分钟内跑完。',
+          drawer: '现有前端测试目录：<code>apps/web/src/features/chat/__tests__/</code>（仅 jsdom 单元测试）；历史翻车记录见 <code>docs/misc/plans/verification.md</code>。'
+        },
+        cloud: {
+          title: '6. 真大模型与三家真云沙盒',
+          pillClass: 'warn',
+          pillText: '目前靠人肉跑',
+          now: '示例目录里有 12 个真机跑腿脚本，以前也实测过真实 E2B、Vercel、Cloudflare 和 DeepSeek 模型、缓存命中统计，证明线路全通。',
+          pitfall: '① 每次要人去手动敲命令，平时几乎不会跑；② 曾经跑过一次「在真实项目仓库里改代码开 PR」的脚本，每次跑都在真的仓库里留下垃圾 PR；③ 真云沙盒如果不关快照默认会留计费盘。',
+          plan: '在第 4 关（L4）收口成夜间自动 + 发版前手动的「无害冒烟包」：只干可重复销毁的活，强制加 5 分钟自毁，跑完查清单保证云端残留为 0。',
+          drawer: '历史脚本位于 <code>examples/01..12</code>（其中 <code>examples/12</code> 会真实开 GitHub PR，不可纳入夜间定时回归）。'
+        }
+      };
+
+      const xrayGrid = document.getElementById('xrayGrid');
+      const xrayDetail = document.getElementById('xrayDetail');
+
+      function renderXray(partKey) {
+        const d = XRAY_DATA[partKey];
+        if (!d) { return; }
+        for (const btn of xrayGrid.querySelectorAll('.xray-tile')) {
+          btn.classList.toggle('active', btn.dataset.part === partKey);
+        }
+        xrayDetail.innerHTML =
+          '<div class="xray-detail-head">' +
+            '<div class="xray-detail-title">' + d.title + '</div>' +
+            '<span class="pill ' + d.pillClass + '">' + d.pillText + '</span>' +
+          '</div>' +
+          '<div class="xray-cols">' +
+            '<div class="xray-col">' +
+              '<div class="xray-col-label">现在测了啥？</div>' +
+              '<div class="xray-col-text">' + d.now + '</div>' +
+            '</div>' +
+            '<div class="xray-col">' +
+              '<div class="xray-col-label">哪里会漏风 / 翻过车？</div>' +
+              '<div class="xray-col-text">' + d.pitfall + '</div>' +
+            '</div>' +
+            '<div class="xray-col">' +
+              '<div class="xray-col-label">新方案怎么补？</div>' +
+              '<div class="xray-col-text">' + d.plan + '</div>' +
+            '</div>' +
+          '</div>' +
+          '<details class="tech-drawer"><summary>查看涉及的仓库位置</summary><div class="drawer-body">' + d.drawer + '</div></details>';
+      }
+
+      xrayGrid.addEventListener('click', function (e) {
+        const btn = e.target.closest('.xray-tile');
+        if (btn && btn.dataset.part) {
+          renderXray(btn.dataset.part);
+        }
+      });
+      renderXray('sdk');
+
+      // =========================================================
+      // 3. Module 2: 4 Gates Trigger Simulator
+      // =========================================================
+      const TRIGGERS = {
+        web: {
+          active: ['L1', 'L2'],
+          time: '约 2 分钟',
+          cost: '¥0.00',
+          why: '只改了前端网页代码：先用第 1 关快速确保组件和共用类型没破，再跑第 2 关打开真浏览器对 Node 服务端走完核心点按流程。不跑耗时的 Docker 集群和收费真云，反馈最快。'
+        },
+        engine: {
+          active: ['L1', 'L2', 'L3'],
+          time: '约 5 ~ 7 分钟',
+          cost: '¥0.00',
+          why: '动了核心引擎、队列或自动压缩这种硬骨头：前三关全部亮灯！既要查四家真数据库，又要查真浏览器页面展示，还要拉起多副本 Docker 集群在半路杀进程，看账本和压缩状态能不能无缝交权接手。'
+        },
+        cf: {
+          active: ['L1', 'L2'],
+          time: '约 2 ~ 3 分钟',
+          cost: '¥0.00',
+          why: '只改了 Cloudflare 服务端或耐久对象：第 1 关跑通 workerd 内部测试，第 2 关自动切换成 Cloudflare 本地模拟目标，把同样一批浏览器用例全跑一遍，确保不把前端弄挂。'
+        },
+        main: {
+          active: ['L1', 'L2', 'L3'],
+          time: '约 6 ~ 8 分钟',
+          cost: '¥0.00',
+          why: '准备合进主分支的重要时刻：第 2 关同时跑「Node 版 + Cloudflare 版」双端浏览器校验，第 3 关全套 Docker 集群并发跑完，确保主分支随时处于可以直接发版的安全状态。'
+        },
+        nightly: {
+          active: ['L4'],
+          time: '约 3 ~ 5 分钟',
+          cost: '几分 ~ 几毛钱',
+          why: '半夜没人写代码或发版前夕：启动第 4 关连上真大模型和三家真云沙盒做真机冒烟。只抽查真实外部接口契约和缓存计费，跑完自动清光云端沙盒并校验残留为零。'
+        }
+      };
+
+      const triggerButtons = document.getElementById('triggerButtons');
+      const triggerSummary = document.getElementById('triggerSummary');
+      const gateCards = Array.from(document.querySelectorAll('#gatesStack .gate-card'));
+
+      function renderTrigger(key) {
+        const cfg = TRIGGERS[key];
+        if (!cfg) { return; }
+        for (const btn of triggerButtons.querySelectorAll('.seg-btn')) {
+          btn.classList.toggle('active', btn.dataset.trigger === key);
+        }
+        for (const card of gateCards) {
+          const isActive = cfg.active.includes(card.dataset.gate);
+          card.classList.toggle('is-active', isActive);
+          card.classList.toggle('is-dim', !isActive);
+        }
+        triggerSummary.innerHTML =
+          '<div class="stat-box"><div class="stat-k">触发关卡</div><div class="stat-v">' + cfg.active.join(' + ') + '</div></div>' +
+          '<div class="stat-box"><div class="stat-k">预计耗时 · 花费</div><div class="stat-v">' + cfg.time + ' · ' + cfg.cost + '</div></div>' +
+          '<div class="trigger-why">' + cfg.why + '</div>';
+      }
+
+      triggerButtons.addEventListener('click', function (e) {
+        const btn = e.target.closest('.seg-btn');
+        if (btn && btn.dataset.trigger) {
+          renderTrigger(btn.dataset.trigger);
+        }
+      });
+      renderTrigger('web');
+
+      // =========================================================
+      // 4. Module 3: Dual-Backend Switcher & 6 Playbooks
+      // =========================================================
+      const TARGETS = {
+        node: {
+          title: 'Node 单机版（默认主力）',
+          backendLabel: 'Node 服务端 + 本地 SQLite 临时库',
+          port: '测试专用 4101 端口（绝不撞你的 3900 / 5173）',
+          capabilities: '打开本地沙盒、演示模型；无集群控制台',
+          how: 'Playwright 启动前自动在一个临时文件夹里建好新库，拉起编译后的前端页面和 Node 服务端，1~2 分钟跑完所有用例后把文件夹整个删光，不留一点痕迹。',
+          skip: '仅跳过「集群控制台」这类多机专属用例，其余 95% 核心功能全跑。'
+        },
+        cf: {
+          title: 'Cloudflare 本地模拟版（双端对齐）',
+          backendLabel: '本地 wrangler workerd + 本地 D1 + 会话对象',
+          port: '测试专用 4102 端口（单 Worker 托管前后端）',
+          capabilities: '打开本地沙盒、演示模型；无集群控制台',
+          how: '先将前端打包进静态目录，再用本地临时数据路径拉起 Cloudflare 模拟器，<strong>跑完全一模一样的 Playwright 测试代码</strong>，专门验证两套后端吐出的网页行为、数据账本和断线续传是否百分百一致。',
+          skip: '靠服务端能力接口自动识别并跳过 Node 专属多副本功能，零重写复用同一套剧本。'
+        },
+        cluster: {
+          title: 'Node 多副本集群版（高风险加跑）',
+          backendLabel: 'Nginx 入口 + 5 个容器副本 + 真 Postgres + 真 Redis',
+          port: '集群隔离入口 3960 端口',
+          capabilities: '开启全部能力，包含集群控制台管理页',
+          how: '挂在现有的 Docker 集群测试流水线末尾：在浏览器打开聊天看文字往外吐的瞬间，后台直接停掉当前干活的容器副本，肉眼级确认网页没有报错、文字接着由另一个副本续完。',
+          skip: '全部启用，额外加跑「集群控制台页查看节点健康度、手动下线节点」的真实界面点击用例。'
+        }
+      };
+
+      const targetButtons = document.getElementById('targetButtons');
+      const targetDisplay = document.getElementById('targetDisplay');
+
+      function renderTarget(key) {
+        const t = TARGETS[key];
+        if (!t) { return; }
+        for (const btn of targetButtons.querySelectorAll('.seg-btn')) {
+          btn.classList.toggle('active', btn.dataset.target === key);
+        }
+        const svg =
+          '<svg viewBox="0 0 420 185" width="100%" role="img" aria-label="同一套浏览器测试连接不同后端示意图">' +
+            '<rect x="10" y="16" width="136" height="62" rx="6" fill="#EEF4FB" stroke="#1E4E8C" stroke-width="1.5"/>' +
+            '<text x="78" y="42" text-anchor="middle" font-size="13" font-weight="700" fill="#14211A">同一份 Playwright</text>' +
+            '<text x="78" y="61" text-anchor="middle" font-size="11.5" fill="#4B5B51">真 Chromium 浏览器</text>' +
+
+            '<line x1="146" y1="47" x2="210" y2="47" stroke="#1E4E8C" stroke-width="2" stroke-dasharray="4 3"/>' +
+            '<polygon points="210,47 202,42 202,52" fill="#1E4E8C"/>' +
+
+            '<rect x="214" y="12" width="194" height="70" rx="6" fill="#FFFFFF" stroke="#157F56" stroke-width="1.5"/>' +
+            '<text x="311" y="34" text-anchor="middle" font-size="12.5" font-weight="700" fill="#157F56">' + t.title + '</text>' +
+            '<text x="311" y="53" text-anchor="middle" font-size="11" fill="#14211A">' + t.port.split('（')[0] + '</text>' +
+            '<text x="311" y="70" text-anchor="middle" font-size="10.5" fill="#6D7D73">' + t.backendLabel + '</text>' +
+
+            '<rect x="10" y="106" width="398" height="66" rx="6" fill="#FFFFFF" stroke="#D5DDD6" stroke-width="1"/>' +
+            '<text x="24" y="128" font-size="12" font-weight="700" fill="#14211A">每次自动自检：GET /api/chat/config</text>' +
+            '<text x="24" y="148" font-size="11.5" fill="#4B5B51">当前环境能力：' + t.capabilities + '</text>' +
+            '<text x="24" y="164" font-size="11" fill="#1E4E8C">→ 遇到不适用的用例自动跳过，只写一套剧本代码！</text>' +
+          '</svg>';
+
+        targetDisplay.innerHTML =
+          '<div class="diagram-box">' + svg + '</div>' +
+          '<div class="target-facts">' +
+            '<div class="fact-item"><strong>启动方式与隔离策略</strong>' + t.how + '</div>' +
+            '<div class="fact-item"><strong>端口与跳过逻辑</strong>' + t.port + '；' + t.skip + '</div>' +
+          '</div>';
+      }
+
+      targetButtons.addEventListener('click', function (e) {
+        const btn = e.target.closest('.seg-btn');
+        if (btn && btn.dataset.target) {
+          renderTarget(btn.dataset.target);
+        }
+      });
+      renderTarget('node');
+
+      // 6 Playbooks
+      const PLAYBOOKS = [
+        {
+          title: '剧本 1：注册登录、建会话与退出重登保活',
+          steps: [
+            ['打开全新空白网页，确认未登录直接访问聊天页会被踢回登录门。', '验证前后端路由守卫没有漏网。'],
+            ['在界面填邮箱密码点注册并登录，新建一个名叫「测试对话」的会话。', '验证 Cookie 正确种下且没有报跨域被拒错误。'],
+            ['按下浏览器刷新键，再退出账号重新登录回来。', '确认刚才建的会话列表还在左侧栏稳稳躺着。']
+          ],
+          guard: '专门防住：之前人工测试揪出的「前端端口跟后端白名单不一致导致 403 Invalid origin」配置和跨域故障。'
+        },
+        {
+          title: '剧本 2：文字吐到一半突然刷新页面（断线续传）',
+          steps: [
+            ['发送一条慢速流指令，亲眼看到网页上文字正一截一截往外冒。', '确认网页已建立好直播流连接，并不是卡着等最后全量吐。'],
+            ['不等它说完，在半路直接调用刷新（reload）把网页关了重开！', '模拟用户坐地铁进隧道断网、手滑关页面或浏览器崩溃。'],
+            ['重开后观察页面自动从上次停下的序号（after=N）接上实时流，一直跑到结束。', '校验最终页面上的字一个不漏、没有重复两遍，且控制台零红字。']
+          ],
+          guard: '专门防住：之前揪出的「React 严格模式把组件卸载的中断信号当真异常」导致页面死锁，以及刷新后不会续接流的重连 Bug。'
+        },
+        {
+          title: '剧本 3：停在待审批 / 待回答时重开页面再操作',
+          steps: [
+            ['发送 run 指令让 AI 停下来，弹出「允许执行这条命令吗？」的审批卡片（或 ask 提问卡）。', '确认 AI 当前进入「挂起」状态，把位置让出来。'],
+            ['先不点同意，直接把当前网页关掉重开（或者刷新页面）。', '验证重新进入页面时，那张挂着的审批卡片依然乖乖留在原位。'],
+            ['点击卡片上的「允许执行」（再测另一条点「拒绝」），看到沙盒命令结果回来并顺畅说完。', '验证全流程跨越了「挂起 → 刷新恢复」后账本顺序完全正确。']
+          ],
+          guard: '专门防住：后端挂起恢复本来好好的，但前端刷新后找不到刚才悬着的那次调用编号，导致按钮点了没反应。'
+        },
+        {
+          title: '剧本 4：待发队列排队、紧急喊停与半路插话',
+          steps: [
+            ['发一条慢速消息让 AI 先忙起来，趁它还在忙时紧接着再发第 2 条、第 3 条消息。', '看到界面右侧出现「待发队列」卡片，并能点掉其中一条把它移出队列。'],
+            ['上一轮跑完后，留下的那条排队消息必须自己自动起跑，不用人再催。', '再测另一局：刚跑到一半直接点红色的「停止」按钮。'],
+            ['确认「停止」后状态瞬间变回空闲，马上发一句新消息能继续正常聊天；再测一条中途「插话」。', '验证按钮状态机不会卡死在「正在停止中...」。']
+          ],
+          guard: '专门防住：前端发送锁没解开、连点两次发重了，或者点「停止」之后整个聊天框灰掉无法再输入。'
+        },
+        {
+          title: '剧本 5：双标签页同框看直播 + 复杂格式排版体检',
+          steps: [
+            ['同时打开两个浏览器标签页 A 和 B，点进同一个会话。', '在 A 窗口发一条指令，B 窗口不动手只旁观。'],
+            ['确认 B 窗口也能实时看到用户气泡和 AI 直播流同步长出来。', '再发一条带有思考折叠块、长代码块、表格的指令。'],
+            ['用浏览器真实量一下输入框和滚动容器的坐标位置，确认代码块渲染完不会把底部输入框顶歪或盖住。', '确认原始代码符号消失，全部渲染成干净卡片。']
+          ],
+          guard: '专门防住：多端协同消息不同步、长表格把页面撑破横向滚动，以及底部发送框被长消息遮挡的真实界面排版问题。'
+        },
+        {
+          title: '剧本 6：自动压缩分隔卡片、展开摘要与刷新一致',
+          steps: [
+            ['发出伪造高占用字数指令，让系统在跑下一轮前自然触发一次「自动压缩」。', '观察聊天区是否插进了一张清晰的「以上内容已压缩为摘要」分隔卡。'],
+            ['点开分隔卡上的「查看摘要」抽屉，确认刚才整理的要点在里面；往上翻，旧的原始对话依然保留没被删。', '在压缩完的会话里再发一句新问题，确认 AI 顺畅接着聊，没有失忆。'],
+            ['最后按下刷新键重新加载整页，对比压缩分隔卡、摘要内容和后续消息。', '确认现场看和刷新回放后看到的画面丝毫不差。']
+          ],
+          guard: '专门防住：压缩之后历史列表显示断层、刷新页面压缩分隔卡片消失，或者在压缩期间界面卡在转圈状态。'
+        }
+      ];
+
+      const playbookList = document.getElementById('playbookList');
+      const playbookStage = document.getElementById('playbookStage');
+
+      function renderPlaybook(idx) {
+        const pb = PLAYBOOKS[idx];
+        if (!pb) { return; }
+        for (const btn of playbookList.querySelectorAll('.pb-btn')) {
+          btn.classList.toggle('active', Number(btn.dataset.pb) === idx);
+        }
+        const stepsHtml = pb.steps.map(function (st, i) {
+          return (
+            '<div class="pb-step">' +
+              '<div class="pb-step-num">' + (i + 1) + '</div>' +
+              '<div class="pb-step-text"><strong>假用户做什么：</strong>' + st[0] + '<br><strong>系统顺带验什么：</strong>' + st[1] + '</div>' +
+            '</div>'
+          );
+        }).join('');
+        playbookStage.innerHTML =
+          '<div class="pb-stage-title">' + pb.title + '</div>' +
+          '<div class="pb-steps">' + stepsHtml + '</div>' +
+          '<div class="pb-guard"><strong>这条专门守什么坑：</strong>' + pb.guard + '</div>';
+      }
+
+      playbookList.addEventListener('click', function (e) {
+        const btn = e.target.closest('.pb-btn');
+        if (btn && btn.dataset.pb !== undefined) {
+          renderPlaybook(Number(btn.dataset.pb));
+        }
+      });
+      renderPlaybook(0);
+
+      // =========================================================
+      // 5. Module 4: Interactive Upgraded Demo Model Workbench
+      // =========================================================
+      const demoCmdList = document.getElementById('demoCmdList');
+      const demoInput = document.getElementById('demoInput');
+      const demoSendBtn = document.getElementById('demoSendBtn');
+      const demoReloadBtn = document.getElementById('demoReloadBtn');
+      const demoClearBtn = document.getElementById('demoClearBtn');
+      const demoChatFeed = document.getElementById('demoChatFeed');
+      const demoStatusBar = document.getElementById('demoStatusBar');
+
+      let activeTimers = [];
+      let simState = {
+        mode: 'idle',
+        lastCmd: '',
+        cost: '¥0.00',
+        elapsedMs: 0,
+        note: '等待指令输入',
+        messagesHtml: '',
+        pendingAction: null
+      };
+
+      function clearSimTimers() {
+        for (const id of activeTimers) {
+          clearTimeout(id);
+          clearInterval(id);
+        }
+        activeTimers = [];
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function updateStatusBar() {
+        demoStatusBar.innerHTML =
+          '<div class="status-items">' +
+            '<span>真实花费：<strong>' + simState.cost + '</strong></span>' +
+            '<span>耗时：<strong>' + simState.elapsedMs + ' ms</strong></span>' +
+            '<span>状态：<strong>' + simState.note + '</strong></span>' +
+          '</div>' +
+          '<span>演示模型按指令办事 · 零模型抖动</span>';
+      }
+
+      function scrollFeed() {
+        demoChatFeed.scrollTop = demoChatFeed.scrollHeight;
+      }
+
+      function appendUserBubble(text) {
+        const div = document.createElement('div');
+        div.className = 'msg-user';
+        div.textContent = text;
+        demoChatFeed.appendChild(div);
+        scrollFeed();
+      }
+
+      function appendAssistantBox(html) {
+        const div = document.createElement('div');
+        div.className = 'msg-assistant';
+        div.innerHTML = html;
+        demoChatFeed.appendChild(div);
+        scrollFeed();
+        return div;
+      }
+
+      function runDemoCommand(raw) {
+        clearSimTimers();
+        const cmd = raw.trim();
+        if (!cmd) { return; }
+
+        simState.lastCmd = cmd;
+        const lower = cmd.toLowerCase();
+        appendUserBubble(cmd);
+
+        if (lower.startsWith('run:')) {
+          const shellCmd = cmd.slice(4).trim() || 'echo hello';
+          simState.mode = 'awaiting-approval';
+          simState.elapsedMs = 45;
+          simState.note = '已挂起：等待人类点审批（试试点右上角模拟刷新！）';
+          updateStatusBar();
+
+          appendAssistantBox(
+            '<div>演示模型收到指令，准备调用本地沙盒工具：</div>' +
+            '<div class="ui-subcard warn" data-shell-cmd="' + escapeHtml(shellCmd) + '">' +
+              '<div><strong>需要审批：</strong>准备执行命令 <code>' + escapeHtml(shellCmd) + '</code></div>' +
+              '<div class="inline-actions">' +
+                '<button type="button" class="mini-btn primary" data-action="approve">允许执行</button>' +
+                '<button type="button" class="mini-btn danger" data-action="reject">拒绝</button>' +
+              '</div>' +
+            '</div>'
+          );
+          return;
+        }
+
+        if (lower.startsWith('ask:')) {
+          const q = cmd.slice(4).trim() || '选方案A还是B？';
+          simState.mode = 'awaiting-answer';
+          simState.elapsedMs = 40;
+          simState.note = '已挂起：等待用户回答卡片（试试刷新后依然能选）';
+          updateStatusBar();
+
+          appendAssistantBox(
+            '<div class="ui-subcard warn">' +
+              '<div><strong>AI 向你提问：</strong>' + escapeHtml(q) + '</div>' +
+              '<div class="inline-actions">' +
+                '<button type="button" class="mini-btn primary" data-ans="方案 A（先跑稳再扩）">回复：方案 A</button>' +
+                '<button type="button" class="mini-btn" data-ans="方案 B（全量一起上）">回复：方案 B</button>' +
+              '</div>' +
+            '</div>'
+          );
+          return;
+        }
+
+        if (lower.startsWith('slow:')) {
+          const rest = cmd.slice(5).trim();
+          const m = rest.match(/^(\d+)\s+([\s\S]+)$/);
+          const delay = m ? Math.min(Number(m[1]), 600) : 220;
+          const text = m ? m[2] : (rest || '这是一段故意放慢语速往外吐的演示文本用来测试刷新续接');
+          const chunks = text.match(/.{1,4}/g) || [text];
+          let idx = 0;
+
+          const box = appendAssistantBox('<div class="live-stream-target"></div><div style="font-size:12px;color:var(--accent);" class="live-stream-hint">正在实时吐字…（现在快点右上角「模拟点浏览器刷新」体验断线续传！）</div>');
+          box.dataset.streamPending = '1';
+          box.dataset.fullText = text;
+          box.dataset.totalChunks = String(chunks.length);
+          const target = box.querySelector('.live-stream-target');
+          const hint = box.querySelector('.live-stream-hint');
+
+          simState.mode = 'streaming';
+          simState.elapsedMs = 0;
+          simState.note = '直播流吐字中 (0/' + chunks.length + ')';
+          updateStatusBar();
+
+          const timer = setInterval(function () {
+            idx += 1;
+            if (target) { target.textContent = chunks.slice(0, idx).join(''); }
+            simState.elapsedMs += delay;
+            simState.note = '直播流吐字中 (' + idx + '/' + chunks.length + ')';
+            updateStatusBar();
+            scrollFeed();
+            if (idx >= chunks.length) {
+              clearInterval(timer);
+              delete box.dataset.streamPending;
+              if (hint) { hint.textContent = '直播流已完整接收（已写入账本 seq 1~' + chunks.length + '）。'; }
+              simState.mode = 'done';
+              simState.note = '慢流完整收尾';
+              updateStatusBar();
+            }
+          }, delay);
+          activeTimers.push(timer);
+          return;
+        }
+
+        if (lower.startsWith('steps:')) {
+          const n = Math.min(Math.max(parseInt(cmd.slice(6).trim(), 10) || 3, 2), 5);
+          const box = appendAssistantBox('<div>开始执行连续 ' + n + ' 步工具流水线…</div>');
+          box.dataset.stepsPending = '1';
+          box.dataset.totalSteps = String(n);
+          simState.mode = 'streaming';
+          simState.elapsedMs = 0;
+          simState.note = '多步执行中 (0/' + n + ')';
+          updateStatusBar();
+
+          let step = 0;
+          const timer = setInterval(function () {
+            step += 1;
+            const sub = document.createElement('div');
+            sub.className = 'ui-subcard pass';
+            sub.innerHTML = '<strong>第 ' + step + ' 步完成：</strong>模拟工具调用 <code>check-step-' + step + '</code> → 返回正常';
+            box.appendChild(sub);
+            simState.elapsedMs += 260;
+            simState.note = '多步执行中 (' + step + '/' + n + ')';
+            updateStatusBar();
+            scrollFeed();
+            if (step >= n) {
+              clearInterval(timer);
+              delete box.dataset.stepsPending;
+              const tail = document.createElement('div');
+              tail.textContent = '连续 ' + n + ' 步全部执行完毕，中途没有丢任何一条状态。';
+              box.appendChild(tail);
+              simState.mode = 'done';
+              simState.note = n + ' 步连续完成';
+              updateStatusBar();
+            }
+          }, 260);
+          activeTimers.push(timer);
+          return;
+        }
+
+        if (lower.startsWith('usage:')) {
+          const tokens = parseInt(cmd.slice(6).trim(), 10) || 120000;
+          simState.mode = 'done';
+          simState.elapsedMs = 180;
+          simState.note = '已按假装用量 ' + tokens + ' 触发并展示自动压缩';
+          updateStatusBar();
+
+          const div = document.createElement('div');
+          div.className = 'compact-divider';
+          div.textContent = '以上对话已触发自动压缩（演示用量 ' + tokens.toLocaleString() + ' tokens）';
+          demoChatFeed.appendChild(div);
+
+          appendAssistantBox(
+            '<details class="tech-drawer" style="margin-top:0;">' +
+              '<summary>点开查看本次保留下来的摘要笔记</summary>' +
+              '<div class="drawer-body">当前目标：验证浏览器的自动压缩展示。关键约定：账本里的原始老消息一律不删，只把「从哪条消息起只带新笔记」的锚点往前挪，刷新后依然能从老账本回放全记录。</div>' +
+            '</details>' +
+            '<div>脑子已自动整理腾空！接下来你可以继续顺着聊，不用担心超限报错。</div>'
+          );
+          return;
+        }
+
+        if (lower.startsWith('error:')) {
+          simState.mode = 'done';
+          simState.elapsedMs = 210;
+          simState.note = '已演练溢出兜底与熔断';
+          updateStatusBar();
+
+          appendAssistantBox(
+            '<div class="ui-subcard gap"><strong>第 1 次尝试：</strong>演示模型故意抛出「上下文超出上限 (overflow)」</div>' +
+            '<div class="ui-subcard warn"><strong>内核自动动作：</strong>立刻启动「溢出兜底」，就地整理压缩一遍历史对话后无感重发请求…</div>' +
+            '<div class="ui-subcard pass"><strong>重试结果：</strong>第 2 次请求顺利返回！并记录压缩熔断计数未超限。如果连续 3 次还炸，才停下弹出清晰红框提示用户。</div>'
+          );
+          return;
+        }
+
+        if (lower.startsWith('markdown:')) {
+          simState.mode = 'done';
+          simState.elapsedMs = 120;
+          simState.note = '已吐出全套 Markdown 元素用于版式体检';
+          updateStatusBar();
+
+          appendAssistantBox(
+            '<div class="think-box">思考过程（可折叠）：正在对齐双端样式与代码块滚动高度，确认不会顶飞底部输入框…</div>' +
+            '<div><strong>排版测试完成</strong>，下面是固定生成的结构样本：</div>' +
+            '<pre style="margin:0;padding:8px 10px;background:var(--panel-alt);border:1px solid var(--rule);border-radius:4px;overflow-x:auto;"><code>pnpm test:e2e:web</code></pre>' +
+            '<table class="md-table">' +
+              '<thead><tr><th>检查项</th><th>结果</th></tr></thead>' +
+              '<tbody><tr><td>原始反引号是否消失</td><td>是（正常渲染成代码块）</td></tr><tr><td>输入框是否被遮挡</td><td>否（OVERLAP = false）</td></tr></tbody>' +
+            '</table>'
+          );
+          return;
+        }
+
+        // Plain echo fallback
+        simState.mode = 'done';
+        simState.elapsedMs = 70;
+        simState.note = '普通回声复述（无暗号前缀）';
+        updateStatusBar();
+        appendAssistantBox('演示模型收到普通话，逐字复述一遍：<strong>' + escapeHtml(cmd) + '</strong>');
+      }
+
+      demoCmdList.addEventListener('click', function (e) {
+        const btn = e.target.closest('.cmd-btn');
+        if (!btn) { return; }
+        for (const item of demoCmdList.querySelectorAll('.cmd-btn')) {
+          item.classList.toggle('active', item === btn);
+        }
+        demoInput.value = btn.dataset.cmd || '';
+        runDemoCommand(demoInput.value);
+      });
+
+      demoSendBtn.addEventListener('click', function () {
+        runDemoCommand(demoInput.value);
+      });
+
+      demoInput.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') {
+          runDemoCommand(demoInput.value);
+        }
+      });
+
+      demoChatFeed.addEventListener('click', function (ev) {
+        const actionBtn = ev.target.closest('button[data-action]');
+        if (actionBtn) {
+          const box = actionBtn.closest('.msg-assistant');
+          const card = actionBtn.closest('.ui-subcard');
+          if (!box || !card) { return; }
+          const act = actionBtn.dataset.action;
+          const shellCmd = card.dataset.shellCmd || 'echo hello';
+          const actionsWrap = card.querySelector('.inline-actions');
+          if (actionsWrap) { actionsWrap.remove(); }
+          if (act === 'approve') {
+            card.className = 'ui-subcard pass';
+            card.innerHTML = '<strong>已允许执行：</strong><code>' + escapeHtml(shellCmd) + '</code><br>本地沙盒输出：<code>' + escapeHtml(shellCmd.replace(/^echo\s+/i, '')) + '</code>';
+            const tail = document.createElement('div');
+            tail.textContent = '命令已在沙盒跑通，本轮圆满完成。';
+            box.appendChild(tail);
+            simState.mode = 'done';
+            simState.elapsedMs = 130;
+            simState.note = '审批通过并完成（1 个工具步 + 1 次收尾）';
+          } else {
+            card.className = 'ui-subcard gap';
+            card.innerHTML = '<strong>已拒绝执行：</strong><code>' + escapeHtml(shellCmd) + '</code>';
+            const tail = document.createElement('div');
+            tail.textContent = '收到，你拒绝了这条命令，我就不在沙盒里跑它了。';
+            box.appendChild(tail);
+            simState.mode = 'done';
+            simState.elapsedMs = 95;
+            simState.note = '已按拒绝收尾，未执行命令';
+          }
+          updateStatusBar();
+          scrollFeed();
+          return;
+        }
+
+        const ansBtn = ev.target.closest('button[data-ans]');
+        if (ansBtn) {
+          const box = ansBtn.closest('.msg-assistant');
+          const card = ansBtn.closest('.ui-subcard');
+          if (!box || !card) { return; }
+          const ans = ansBtn.dataset.ans;
+          const actionsWrap = card.querySelector('.inline-actions');
+          if (actionsWrap) { actionsWrap.remove(); }
+          card.className = 'ui-subcard pass';
+          card.innerHTML = '<strong>已回答：</strong>' + escapeHtml(ans);
+          const tail = document.createElement('div');
+          tail.textContent = '明白！我已按照「' + ans + '」记进账本并继续往下跑完。';
+          box.appendChild(tail);
+          simState.mode = 'done';
+          simState.elapsedMs = 110;
+          simState.note = '恢复完成，用户答案已入账';
+          updateStatusBar();
+          scrollFeed();
+        }
+      });
+
+      demoReloadBtn.addEventListener('click', function () {
+        clearSimTimers();
+        const savedFeed = demoChatFeed.innerHTML;
+        if (!savedFeed.trim()) {
+          appendAssistantBox('你还没发消息呢，先点左边任意一条指令试试，或者发一条慢流 / 审批消息，再点模拟刷新！');
+          return;
+        }
+        const prevMode = simState.mode;
+        demoChatFeed.innerHTML = '<div class="ui-subcard" style="text-align:center;margin:40px auto;max-width:340px;">模拟浏览器刷新重建中… 正向后端发请求拉取历史账本，并准备按断点续接实时流…</div>';
+        simState.note = '网页正在刷新并从账本回放…';
+        updateStatusBar();
+
+        const reloadTimer = setTimeout(function () {
+          demoChatFeed.innerHTML = savedFeed;
+          if (prevMode === 'streaming') {
+            const pendingStream = demoChatFeed.querySelector('[data-stream-pending="1"]');
+            if (pendingStream) {
+              const target = pendingStream.querySelector('.live-stream-target');
+              const hint = pendingStream.querySelector('.live-stream-hint');
+              if (target) { target.textContent = pendingStream.dataset.fullText || ''; }
+              if (hint) {
+                hint.textContent = '断点续传成功！刷新掉的这几秒内后端没停，已自动补齐剩余文字并完整落库（seq 1~' + (pendingStream.dataset.totalChunks || 'N') + '）。';
+              }
+              delete pendingStream.dataset.streamPending;
+            }
+            const pendingSteps = demoChatFeed.querySelector('[data-steps-pending="1"]');
+            if (pendingSteps) {
+              const total = Number(pendingSteps.dataset.totalSteps || '3');
+              const doneCount = pendingSteps.querySelectorAll('.ui-subcard').length;
+              for (let s = doneCount + 1; s <= total; s++) {
+                const sub = document.createElement('div');
+                sub.className = 'ui-subcard pass';
+                sub.innerHTML = '<strong>第 ' + s + ' 步完成（刷新后补齐）：</strong>模拟工具调用 <code>check-step-' + s + '</code> → 返回正常';
+                pendingSteps.appendChild(sub);
+              }
+              const tail = document.createElement('div');
+              tail.textContent = '刷新重连后自动续接完成全部 ' + total + ' 步，没有漏掉中间状态。';
+              pendingSteps.appendChild(tail);
+              delete pendingSteps.dataset.stepsPending;
+            }
+            simState.mode = 'done';
+            simState.note = '刷新重连成功（一个字没丢）';
+          } else if (prevMode === 'awaiting-approval' || prevMode === 'awaiting-answer') {
+            appendAssistantBox('<div class="ui-subcard pass">刷新回放完成！你刚才没点完的审批/提问卡片已经从账本原样恢复，现在继续点按钮依然有效。</div>');
+            simState.note = '挂起状态已跨刷新恢复（按钮依然可点）';
+          } else {
+            appendAssistantBox('<div class="ui-subcard pass">刷新回放完成！刚才的所有气泡、摘要卡片和排版顺序与刷新前一模一样。</div>');
+            simState.note = '回放校验一致';
+          }
+          updateStatusBar();
+          scrollFeed();
+        }, 420);
+        activeTimers.push(reloadTimer);
+      });
+
+      demoClearBtn.addEventListener('click', function () {
+        clearSimTimers();
+        demoChatFeed.innerHTML = '<div class="ui-subcard" style="color:var(--ink-soft);">窗口已清空。点击左侧任意一条暗号指令，看看升级后的演示模型怎么用零成本演完各种复杂场面。</div>';
+        simState.mode = 'idle';
+        simState.elapsedMs = 0;
+        simState.note = '等待指令输入';
+        updateStatusBar();
+      });
+
+      // Initialize workbench with one crisp sample
+      runDemoCommand('run: echo hello');
+
+      // =========================================================
+      // 6. Triage Tabs (Failure 3-piece Kit)
+      // =========================================================
+      const TRIAGE = {
+        trace: {
+          title: '1. 逐帧录像回放文件（trace.zip）',
+          desc: '不用自己猜测试跑哪一步挂了。CI 一旦失败会自动打包这个文件，下载后在本地一行命令打开，就像把案发现场录成了慢动作视频：左边是每一步点的哪个按钮，中间是当时的真实网页画面，右边是那一毫秒所有的网络请求和响应体。'
+        },
+        shot: {
+          title: '2. 翻车当刻全屏截图 + DOM 结构',
+          desc: '万一出现布局遮挡、白屏或按钮被盖住，第一时间保有一张翻车瞬间的高清截图。很多时候看一眼截图里的报错横幅，十秒钟就能定位原因，甚至不用本地重跑。'
+        },
+        logs: {
+          title: '3. 前后端合并时间线日志',
+          desc: '把浏览器控制台日志、服务端进程输出、以及网关日志按时间戳拼在同一份日志包里。前后端踢皮球时，直接按同一秒的时间戳顺着看，一清二楚。'
+        }
+      };
+
+      const triageTabs = document.getElementById('triageTabs');
+      const triageViewer = document.getElementById('triageViewer');
+
+      function renderTriage(key) {
+        const d = TRIAGE[key];
+        if (!d) { return; }
+        for (const btn of triageTabs.querySelectorAll('.seg-btn')) {
+          btn.classList.toggle('active', btn.dataset.triage === key);
+        }
+        triageViewer.innerHTML = '<h5>' + d.title + '</h5><div>' + d.desc + '</div>';
+      }
+
+      triageTabs.addEventListener('click', function (e) {
+        const btn = e.target.closest('.seg-btn');
+        if (btn && btn.dataset.triage) {
+          renderTriage(btn.dataset.triage);
+        }
+      });
+      renderTriage('trace');
+
+      // =========================================================
+      // 7. Module 5: 4-Phase Roadmap
+      // =========================================================
+      const PHASES = [
+        {
+          title: '第 1 步：搭好独立 e2e 包 + 先跑通 Node 单机真浏览器主力',
+          badge: '最先干 · 立竿见影',
+          what: '在仓库根目录新建独立的 E2E 测试成员并装上 Playwright；配好临时端口和临时 SQLite 数据库启停脚手架；把「注册登录、半途刷新续接、待审批刷新、排队喊停」这批最痛的核心剧本写完，挂进每次提代码必跑的 CI 里。',
+          gain: '从此再改任何前端网页或接口联调，都不需要每次自己打开浏览器从头点到尾，跨域 403、StrictMode 卡死这种坑直接被自动化拦在门外。',
+          effort: '工作量约 1~2 天；改动范围完全隔离在新建测试目录和 CI 配置，不影响已有产品代码。',
+          cmd: 'pnpm test:e2e:web',
+          cmdDesc: '一条命令拉起隔离后端 + 真浏览器跑完收工',
+          drawer: '涉及新增目录 <code>e2e/</code>（在 <code>pnpm-workspace.yaml</code> 注册为非发布成员），更新根 <code>package.json</code> 脚本与 <code>.github/workflows/ci.yml</code>。'
+        },
+        {
+          title: '第 2 步：零重写拉通 Cloudflare 本地模拟版',
+          badge: '复用红利',
+          what: '给同一套 Playwright 配置加上第二个运行目标：先编好前端产物，再用临时数据路径拉起本地 Cloudflare 模拟环境；让剧本先读取后端的能力开关，自动跳过单机/无集群的功能，其余用例全量再跑一遍。',
+          gain: '同一份前后端功能以后两套服务端部署形态一起兜底，彻底防止「在 Node 版修了个 bug，结果上线到 Cloudflare 版发现前端报错」的问题。',
+          effort: '工作量约 2~3 天；无需重写业务测试用例，重点只是配顺本地数据初始化与优雅关闭回收。',
+          cmd: 'pnpm test:e2e:cf',
+          cmdDesc: '复用同一套浏览器用例跑通 Cloudflare 本地版',
+          drawer: '依赖 <code>apps/cloudflare-server</code> 的本地 D1 迁移与 <code>wrangler</code> 测试配置；建议在修改 <code>apps/cloudflare-server</code>、<code>apps/web</code> 或合入 <code>main</code> 时触发。'
+        },
+        {
+          title: '第 3 步：升级假大脑，带浏览器跑通自动压缩与集群交权',
+          badge: '撬动高阶场景',
+          what: '给演示模型加上 slow / steps / usage / error / markdown 等暗号指令；用它补充自动压缩分隔卡回放、溢出兜底的真浏览器用例；并在现有的 Docker 集群流水线最后加上「浏览器看着文字吐到一半杀服务器依然不断流」的重头戏。',
+          gain: '原本只能靠真人花钱在真实模型上苦苦等长对话才会出现的自动压缩、故障转移，现在一秒钟内就能稳定复现并且全自动验完。',
+          effort: '工作量约 2~3 天；跟着正在研发的自动压缩功能同步推进最顺手。',
+          cmd: 'pnpm test:e2e:cluster',
+          cmdDesc: '跑通 Docker 多副本故障注入 + 真浏览器联动',
+          drawer: '主要改动位于 <code>apps/chat-shared/src/agent/demo-model.ts</code> 及 <code>.github/workflows/cluster-e2e.yml</code>。'
+        },
+        {
+          title: '第 4 步：收口第 4 关，夜间定时真云真模型巡检 + 清零审计',
+          badge: '防漂移防账单',
+          what: '把之前散落在示例脚本里的真机冒烟抽成一套专门、可重复、无副作用的回归套件；强制加满 5 分钟超时与关闭持久化快照，收尾加一道「云端列表归零」检查；挂到每天凌晨自动运行和发版前手动触发。',
+          gain: '就算平时开发全靠假大脑，半夜也会有真人替身帮你盯住真大模型和三家云沙盒有没有偷偷改接口，同时彻底杜绝忘记关机产生的隐性账单。',
+          effort: '工作量约 1~2 天；注意绝对不要把会给真实业务仓库提 PR 的演示脚本放进去。',
+          cmd: 'pnpm test:e2e:live',
+          cmdDesc: '带成本护栏的真大模型与三家真云沙盒冒烟',
+          drawer: '建议新增 <code>.github/workflows/live-smoke.yml</code>（使用仓库 Secrets 存储受限额测试凭证，触发条件为每日 <code>schedule</code> 和手动 <code>workflow_dispatch</code>）。'
+        }
+      ];
+
+      const phaseNav = document.getElementById('phaseNav');
+      const phasePanel = document.getElementById('phasePanel');
+
+      function renderPhase(idx) {
+        const p = PHASES[idx];
+        if (!p) { return; }
+        for (const btn of phaseNav.querySelectorAll('.phase-btn')) {
+          btn.classList.toggle('active', Number(btn.dataset.phase) === idx);
+        }
+        phasePanel.innerHTML =
+          '<div class="phase-panel-head">' +
+            '<div class="phase-panel-title">' + p.title + '</div>' +
+            '<span class="pill accent">' + p.badge + '</span>' +
+          '</div>' +
+          '<div class="phase-cols">' +
+            '<div class="phase-col"><strong>这一步干什么</strong>' + p.what + '</div>' +
+            '<div class="phase-col"><strong>干完多出什么保障</strong>' + p.gain + '</div>' +
+            '<div class="phase-col"><strong>大概投入</strong>' + p.effort + '</div>' +
+          '</div>' +
+          '<div class="cmd-strip">' +
+            '<span>根目录统一命令：<code>' + p.cmd + '</code></span>' +
+            '<span style="color:var(--ink-soft);">' + p.cmdDesc + '</span>' +
+          '</div>' +
+          '<details class="tech-drawer"><summary>查看涉及修改的目录与配置</summary><div class="drawer-body">' + p.drawer + '</div></details>';
+      }
+
+      phaseNav.addEventListener('click', function (e) {
+        const btn = e.target.closest('.phase-btn');
+        if (btn && btn.dataset.phase !== undefined) {
+          renderPhase(Number(btn.dataset.phase));
+        }
+      });
+      renderPhase(0);
+    })();
+  </script>
+</body>
+</html>

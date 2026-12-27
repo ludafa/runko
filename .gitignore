@@ -18,7 +18,7 @@ apps/node-server/data.db
 .lantie_history
 .lantie_state.json
 
-# Claude Code 临时产物
+# 临时验证产物
 .tmp/
 
 # wrangler 本地密钥（apps/cloudflare-worker-server 等 Worker 项目）
@@ -27,8 +27,6 @@ apps/node-server/data.db
 !.dev.vars.example
 .wrangler/
 
-.claude/skills
-.agents/skills
 # VitePress 文档站产物与缓存
 docs/.vitepress/cache/
 docs/.vitepress/dist/

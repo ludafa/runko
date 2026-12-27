@@ -53,7 +53,7 @@ related: ["misc/features/docs-site.md", "misc/tech/docs-site.md", "architecture/
 
 ### 施工中发现并处理的三件事
 
-1. **正文里裸写 `<T>` 会让构建直接失败**——markdown 被当 Vue 模板编译，`send<T>` 里的尖括号被当成未闭合标签。全库扫下来只有 2 处（都在 `engine/plans/core-sdk.md`），包进反引号即可。**这条已写进 [`CLAUDE.md`](../../../CLAUDE.md)**，因为报错信息给的是编译后模板的行号，照着去源文件找会扑空。
+1. **正文里裸写 `<T>` 会让构建直接失败**——markdown 被当 Vue 模板编译，`send<T>` 里的尖括号被当成未闭合标签。全库扫下来只有 2 处（都在 `engine/plans/core-sdk.md`），包进反引号即可。**这条已写进 [`AGENTS.md`](../../../AGENTS.md)**，因为报错信息给的是编译后模板的行号，照着去源文件找会扑空。
 2. **`view` 字段与侧栏标题必须分开**——`docs:check` 第一次跑就抓到：front matter 里是短形式「技术」（`CLAUDE.md` 定的），而侧栏标题写全为「技术方案」。两者刻意分成 `fm` 与 `text` 两个字段，不互相冒充。**这正是校验脚本存在的意义**——它上线第一分钟就拦下了一处不一致。
 3. **搜索索引从 3.1 MB 压到 2.2 MB**——CJK 切词原本同时产出单字与二元组，去掉单字后索引小了三成；单字查询由 `searchOptions.prefix` 兜住，召回不受影响。
 

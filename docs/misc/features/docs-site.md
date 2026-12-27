@@ -12,7 +12,7 @@ related: ["misc/tech/docs-site.md", "misc/plans/docs-site.md", "architecture/tec
 # 文档站（VitePress）— 使用手册
 
 > 相关：[技术方案](../tech/docs-site.md)，[施工进展](../plans/docs-site.md)。
-> 依赖：整站的目录结构由 [agent 内核包](../../architecture/tech/agent-kernel.md) 的分层定义，见根 [`CLAUDE.md`](../../../CLAUDE.md)「文档规范」。
+> 依赖：整站的目录结构由 [agent 内核包](../../architecture/tech/agent-kernel.md) 的分层定义，见根 [`AGENTS.md`](../../../AGENTS.md)「文档规范」。
 
 ## 1. 要解决什么问题
 

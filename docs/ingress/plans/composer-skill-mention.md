@@ -31,7 +31,7 @@ related: ["ingress/features/composer-skill-mention.md", "ingress/tech/composer-s
 
 ## P0 · 术语登记 + 依赖安装
 
-**目标**：把新术语落进术语表（[术语纪律](../../../CLAUDE.md)：先登记再使用），把 tiptap 装进 `apps/web`。
+**目标**：把新术语落进术语表（[术语纪律](../../../AGENTS.md)：先登记再使用），把 tiptap 装进 `apps/web`。
 
 **涉及文件**：
 - `docs/terms.md` —— 新增三个词条

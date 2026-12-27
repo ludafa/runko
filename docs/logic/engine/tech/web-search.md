@@ -31,7 +31,7 @@ related: ["logic/engine/features/web-search.md", "logic/engine/plans/web-search.
 
 ## 2. 对接方式：`fetch` 直调 REST + zod 校验
 
-只用 Exa 的一个端点：`POST https://api.exa.ai/search`，认证走 `x-api-key` 请求头。**不装 `exa-js` SDK**——一个端点不值一个依赖；更要紧的是 SDK 的 TypeScript 类型只是编译期声明，字段缺失/改名在运行时照样穿透，仍得补一层运行时校验。直接 `fetch` + zod `safeParse` 一步到位，也正好落在本仓库「优先 zod 推导类型、不写 `as`」的类型纪律上（[根 CLAUDE.md](../../../../CLAUDE.md)）。
+只用 Exa 的一个端点：`POST https://api.exa.ai/search`，认证走 `x-api-key` 请求头。**不装 `exa-js` SDK**——一个端点不值一个依赖；更要紧的是 SDK 的 TypeScript 类型只是编译期声明，字段缺失/改名在运行时照样穿透，仍得补一层运行时校验。直接 `fetch` + zod `safeParse` 一步到位，也正好落在本仓库「优先 zod 推导类型、不写 `as`」的类型纪律上（[根 AGENTS.md](../../../../AGENTS.md)）。
 
 **请求体**（`buildRequestBody`）：
 
