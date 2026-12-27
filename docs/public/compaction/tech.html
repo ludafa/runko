@@ -1,0 +1,2595 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>大白话讲透：Runko 自动压缩上下文（Compaction）</title>
+  <style>
+    :root {
+      --paper: #F8FAFC;
+      --surface: #FFFFFF;
+      --surface-alt: #F1F5F9;
+      --rule: #CBD5E1;
+      --rule-strong: #94A3B8;
+      --ink: #0F172A;
+      --ink-muted: #475569;
+      --ink-faint: #64748B;
+
+      --cobalt: #1D4ED8;
+      --cobalt-bg: #EFF6FF;
+      --cobalt-border: #BFDBFE;
+
+      --amber: #B45309;
+      --amber-bg: #FFFBEB;
+      --amber-border: #FDE68A;
+
+      --teal: #0F766E;
+      --teal-bg: #F0FDFA;
+      --teal-border: #99F6E4;
+
+      --crimson: #BE123C;
+      --crimson-bg: #FFF1F2;
+      --crimson-border: #FECDD3;
+
+      --font-sans: "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+
+      --radius-sm: 4px;
+      --radius-md: 6px;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+      }
+    }
+
+    body {
+      margin: 0;
+      padding: 0;
+      background-color: var(--paper);
+      background-image:
+        linear-gradient(to right, rgba(203, 213, 225, 0.25) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(203, 213, 225, 0.25) 1px, transparent 1px);
+      background-size: 32px 32px;
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 15.5px;
+      line-height: 1.7;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a {
+      color: var(--cobalt);
+      text-decoration: none;
+    }
+    a:hover {
+      text-decoration: underline;
+    }
+
+    code, .mono {
+      font-family: var(--font-mono);
+      font-size: 0.875em;
+    }
+
+    code {
+      background: var(--surface-alt);
+      border: 1px solid var(--rule);
+      border-radius: 3px;
+      padding: 1px 5px;
+      color: var(--ink);
+    }
+
+    button, input[type="range"] {
+      font-family: inherit;
+    }
+
+    button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visible {
+      outline: 2px solid var(--cobalt);
+      outline-offset: 2px;
+    }
+
+    /* Layout */
+    .shell {
+      display: grid;
+      grid-template-columns: 224px minmax(0, 1fr);
+      max-width: 1320px;
+      margin: 0 auto;
+      min-height: 100vh;
+    }
+
+    /* Sidebar TOC */
+    .toc {
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+      padding: 28px 16px 28px 20px;
+      border-right: 1px solid var(--rule);
+      background: rgba(248, 250, 252, 0.94);
+    }
+
+    .toc-brand {
+      padding-bottom: 14px;
+      margin-bottom: 14px;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .toc-brand-title {
+      font-weight: 700;
+      font-size: 15.5px;
+      color: var(--ink);
+    }
+
+    .toc-brand-sub {
+      font-size: 12.5px;
+      color: var(--ink-muted);
+      margin-top: 2px;
+    }
+
+    .toc-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .toc-link {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      padding: 7px 8px;
+      border-radius: var(--radius-sm);
+      font-size: 13.5px;
+      color: var(--ink-muted);
+      border-left: 2px solid transparent;
+      transition: background-color 120ms ease, color 120ms ease;
+    }
+
+    .toc-link:hover {
+      background: var(--surface-alt);
+      color: var(--ink);
+      text-decoration: none;
+    }
+
+    .toc-link.active {
+      background: var(--cobalt-bg);
+      color: var(--cobalt);
+      border-left-color: var(--cobalt);
+      font-weight: 600;
+    }
+
+    .toc-num {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--ink-faint);
+      flex-shrink: 0;
+    }
+
+    .toc-link.active .toc-num {
+      color: var(--cobalt);
+    }
+
+    .toc-meta {
+      margin-top: 20px;
+      padding-top: 14px;
+      border-top: 1px solid var(--rule);
+      font-size: 12.5px;
+      color: var(--ink-muted);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .toc-meta-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    /* Main Content */
+    .main {
+      padding: 32px 40px 80px;
+      max-width: 1060px;
+      width: 100%;
+    }
+
+    .section {
+      margin-bottom: 52px;
+      scroll-margin-top: 20px;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 14px;
+      border-bottom: 1px solid var(--rule);
+      padding-bottom: 10px;
+      margin-bottom: 16px;
+      flex-wrap: wrap;
+    }
+
+    .section-head h2 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: var(--ink);
+    }
+
+    .section-idx {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      color: var(--ink-faint);
+      margin-right: 8px;
+    }
+
+    .section-tag {
+      font-size: 12.5px;
+      color: var(--ink-muted);
+      background: var(--surface-alt);
+      border: 1px solid var(--rule);
+      padding: 2px 9px;
+      border-radius: var(--radius-sm);
+    }
+
+    .prose {
+      max-width: 72ch;
+      color: var(--ink-muted);
+      margin: 0 0 18px;
+    }
+
+    .prose strong {
+      color: var(--ink);
+    }
+
+    /* Hero */
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-top: 3px solid var(--cobalt);
+      border-radius: var(--radius-md);
+      padding: 24px 26px;
+      margin-bottom: 20px;
+    }
+
+    .hero-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 14px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+
+    .hero h1 {
+      margin: 0;
+      font-size: 25px;
+      line-height: 1.3;
+      color: var(--ink);
+    }
+
+    .hero-badges {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .badge {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 2px 9px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--rule);
+      background: var(--surface-alt);
+      color: var(--ink-muted);
+      white-space: nowrap;
+    }
+
+    .badge.cobalt { background: var(--cobalt-bg); border-color: var(--cobalt-border); color: var(--cobalt); }
+    .badge.teal { background: var(--teal-bg); border-color: var(--teal-border); color: var(--teal); }
+    .badge.amber { background: var(--amber-bg); border-color: var(--amber-border); color: var(--amber); }
+    .badge.crimson { background: var(--crimson-bg); border-color: var(--crimson-border); color: var(--crimson); }
+
+    .hero-lead {
+      max-width: 74ch;
+      margin: 0 0 18px;
+      color: var(--ink-muted);
+      font-size: 16px;
+    }
+
+    .hero-lead strong {
+      color: var(--ink);
+    }
+
+    .highlight-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 14px;
+    }
+
+    .highlight-box {
+      background: var(--surface-alt);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      padding: 12px 14px;
+    }
+
+    .highlight-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 5px;
+    }
+
+    .highlight-desc {
+      font-size: 13px;
+      color: var(--ink-muted);
+      line-height: 1.55;
+    }
+
+    /* Collapsible Code Drawer */
+    details.tech-drawer {
+      margin-top: 12px;
+      border: 1px dashed var(--rule-strong);
+      border-radius: var(--radius-sm);
+      background: var(--surface-alt);
+      font-size: 13px;
+      color: var(--ink-muted);
+    }
+
+    details.tech-drawer summary {
+      cursor: pointer;
+      padding: 8px 12px;
+      font-weight: 600;
+      color: var(--ink);
+      user-select: none;
+    }
+
+    details.tech-drawer summary:hover {
+      color: var(--cobalt);
+    }
+
+    .drawer-body {
+      padding: 0 12px 12px;
+      border-top: 1px dashed var(--rule);
+      margin-top: 2px;
+      padding-top: 10px;
+      line-height: 1.65;
+    }
+
+    .drawer-body ul {
+      margin: 6px 0 0;
+      padding-left: 18px;
+    }
+
+    /* Panel */
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-md);
+      overflow: hidden;
+    }
+
+    .panel-bar {
+      background: var(--surface-alt);
+      border-bottom: 1px solid var(--rule);
+      padding: 10px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .panel-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .panel-body {
+      padding: 16px;
+    }
+
+    /* Buttons */
+    .btn-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .btn {
+      appearance: none;
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      padding: 6px 12px;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--ink);
+      cursor: pointer;
+      transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: var(--surface-alt);
+      border-color: var(--rule-strong);
+    }
+
+    .btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .btn.active {
+      background: var(--cobalt);
+      border-color: var(--cobalt);
+      color: #FFFFFF;
+    }
+
+    .btn.amber-btn {
+      border-color: var(--amber-border);
+      color: var(--amber);
+      background: var(--amber-bg);
+    }
+    .btn.amber-btn:hover:not(:disabled) { border-color: var(--amber); }
+
+    .btn.crimson-btn {
+      border-color: var(--crimson-border);
+      color: var(--crimson);
+      background: var(--crimson-bg);
+    }
+    .btn.crimson-btn:hover:not(:disabled) { border-color: var(--crimson); }
+
+    /* Diagrams */
+    .diagram-wrap {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-md);
+      padding: 16px;
+      overflow-x: auto;
+      margin-bottom: 16px;
+    }
+
+    /* Module 1: Dual Columns */
+    .dual-cols {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      border-top: 1px solid var(--rule);
+    }
+
+    .dual-col {
+      padding: 14px 16px;
+      min-width: 0;
+    }
+
+    .dual-col:first-child {
+      border-right: 1px solid var(--rule);
+    }
+
+    .col-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 12px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--rule);
+      gap: 8px;
+    }
+
+    .col-header-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .col-header-sub {
+      font-size: 12px;
+      font-family: var(--font-mono);
+      color: var(--ink-faint);
+    }
+
+    .msg-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .msg-card {
+      border: 1px solid var(--rule);
+      border-left: 3px solid var(--rule-strong);
+      border-radius: var(--radius-sm);
+      padding: 9px 11px;
+      background: var(--surface);
+      font-size: 13px;
+    }
+
+    .msg-card.dimmed {
+      background: var(--surface-alt);
+      opacity: 0.65;
+      border-left-color: var(--rule);
+    }
+
+    .msg-card.is-cp {
+      background: var(--amber-bg);
+      border-color: var(--amber-border);
+      border-left: 3px solid var(--amber);
+    }
+
+    .msg-card.is-cp.dimmed {
+      opacity: 0.7;
+    }
+
+    .msg-card.is-tail {
+      border-left: 3px solid var(--teal);
+      background: #FFFFFF;
+    }
+
+    .msg-card.is-active {
+      border-left: 3px solid var(--cobalt);
+    }
+
+    .msg-card.is-merged {
+      border-color: var(--cobalt-border);
+      border-left: 3px solid var(--cobalt);
+      background: var(--cobalt-bg);
+    }
+
+    .msg-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 4px;
+      flex-wrap: wrap;
+    }
+
+    .msg-role {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .msg-id {
+      font-size: 11.5px;
+      color: var(--ink-faint);
+    }
+
+    .msg-body {
+      color: var(--ink-muted);
+      font-size: 13px;
+      line-height: 1.5;
+      word-break: break-word;
+    }
+
+    .projector-note {
+      background: var(--surface-alt);
+      border-top: 1px solid var(--rule);
+      padding: 11px 16px;
+      font-size: 13.5px;
+      color: var(--ink-muted);
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+    }
+
+    /* Module 2: Watermark Simulator */
+    .sim-controls {
+      display: grid;
+      grid-template-columns: auto 1fr 1fr;
+      gap: 18px;
+      align-items: center;
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--rule);
+      background: var(--surface);
+    }
+
+    .slider-field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .slider-label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      color: var(--ink-muted);
+    }
+
+    .slider-label strong {
+      font-family: var(--font-mono);
+      color: var(--ink);
+    }
+
+    .sim-actions {
+      padding: 12px 16px;
+      background: var(--surface-alt);
+      border-bottom: 1px solid var(--rule);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .meter-box {
+      padding: 18px 16px 14px;
+    }
+
+    .meter-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .meter-track-wrap {
+      position: relative;
+      padding-top: 24px;
+      padding-bottom: 6px;
+    }
+
+    .meter-track {
+      height: 30px;
+      background: var(--surface-alt);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      display: flex;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .seg {
+      height: 100%;
+      transition: width 180ms ease;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #FFFFFF;
+      overflow: hidden;
+      white-space: nowrap;
+    }
+
+    .seg-overhead { background: #64748B; }
+    .seg-compressible { background: var(--cobalt); }
+    .seg-tail { background: var(--teal); }
+    .seg-overflow { background: var(--crimson); }
+    .seg-reserve {
+      background: repeating-linear-gradient(
+        -45deg,
+        #E2E8F0,
+        #E2E8F0 6px,
+        #F1F5F9 6px,
+        #F1F5F9 12px
+      );
+      color: var(--ink-muted);
+      border-left: 1px dashed var(--rule-strong);
+      margin-left: auto;
+    }
+
+    .threshold-marker {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 2px;
+      background: var(--amber);
+      pointer-events: none;
+      transition: left 180ms ease;
+    }
+
+    .threshold-tag {
+      position: absolute;
+      top: 0;
+      transform: translateX(-50%);
+      background: var(--amber-bg);
+      border: 1px solid var(--amber-border);
+      color: var(--amber);
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 0 7px;
+      border-radius: 3px;
+      white-space: nowrap;
+    }
+
+    .meter-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      margin-top: 10px;
+      font-size: 12.5px;
+      color: var(--ink-muted);
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .swatch {
+      width: 11px;
+      height: 11px;
+      border-radius: 2px;
+      display: inline-block;
+    }
+
+    .compare-cards {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      padding: 0 16px 16px;
+    }
+
+    .readout-card {
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      padding: 12px 14px;
+      background: var(--surface-alt);
+    }
+
+    .readout-card.new {
+      background: var(--cobalt-bg);
+      border-color: var(--cobalt-border);
+    }
+
+    .readout-card.bug {
+      background: var(--crimson-bg);
+      border-color: var(--crimson-border);
+    }
+
+    .readout-label {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 4px;
+    }
+
+    .readout-value {
+      font-family: var(--font-mono);
+      font-size: 21px;
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 4px;
+    }
+
+    .readout-desc {
+      font-size: 12.5px;
+      color: var(--ink-muted);
+      line-height: 1.5;
+    }
+
+    .sim-log {
+      border-top: 1px solid var(--rule);
+      background: #0F172A;
+      color: #E2E8F0;
+      font-size: 13px;
+      padding: 11px 15px;
+      max-height: 145px;
+      overflow-y: auto;
+      line-height: 1.6;
+    }
+
+    .log-line { display: flex; gap: 10px; }
+    .log-t { color: #94A3B8; font-family: var(--font-mono); flex-shrink: 0; font-size: 12px; }
+    .log-warn { color: #FBBF24; }
+    .log-err { color: #FDA4AF; }
+    .log-ok { color: #5EEAD4; }
+
+    /* Module 3: Stepper & Cache Strip */
+    .stepper-layout {
+      display: grid;
+      grid-template-columns: 1.2fr 1fr;
+      border-top: 1px solid var(--rule);
+    }
+
+    .stepper-svg-pane {
+      padding: 16px;
+      border-right: 1px solid var(--rule);
+      background: var(--surface);
+    }
+
+    .stepper-detail-pane {
+      padding: 16px;
+      background: var(--surface-alt);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .step-progress {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .step-pill {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--cobalt);
+    }
+
+    .step-box {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      padding: 14px 15px;
+    }
+
+    .step-box h4 {
+      margin: 0 0 8px;
+      font-size: 15px;
+      color: var(--ink);
+    }
+
+    .step-box p {
+      margin: 0 0 10px;
+      font-size: 13.5px;
+      color: var(--ink-muted);
+      line-height: 1.65;
+    }
+
+    .step-tip {
+      background: var(--cobalt-bg);
+      border: 1px solid var(--cobalt-border);
+      color: var(--ink);
+      font-size: 12.5px;
+      padding: 9px 11px;
+      border-radius: var(--radius-sm);
+      line-height: 1.55;
+    }
+
+    .cache-strip {
+      border-top: 1px solid var(--rule);
+      padding: 16px;
+      background: var(--surface);
+    }
+
+    .cache-grid {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .cache-cell {
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      padding: 9px 10px;
+      font-size: 12.5px;
+    }
+
+    .cache-cell.cold {
+      background: var(--amber-bg);
+      border-color: var(--amber-border);
+    }
+
+    .cache-cell.warm {
+      background: var(--teal-bg);
+      border-color: var(--teal-border);
+    }
+
+    .cache-cell-title {
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 3px;
+    }
+
+    .cache-cell-meta {
+      font-size: 12px;
+      color: var(--ink-muted);
+      line-height: 1.45;
+    }
+
+    /* Module 4: Rehydration & Guards */
+    .split-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+
+    .note-preview {
+      background: var(--amber-bg);
+      border: 1px solid var(--amber-border);
+      border-left: 3px solid var(--amber);
+      padding: 12px 14px;
+      border-radius: var(--radius-sm);
+      font-size: 13px;
+      line-height: 1.65;
+      color: var(--ink);
+      white-space: pre-wrap;
+    }
+
+    .readstate-banner {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      font-size: 13px;
+      border: 1px solid var(--rule);
+      background: var(--surface-alt);
+      color: var(--ink-muted);
+      line-height: 1.55;
+    }
+
+    .readstate-banner.synced {
+      background: var(--teal-bg);
+      border-color: var(--teal-border);
+      color: var(--teal);
+    }
+
+    .guard-layout {
+      display: grid;
+      grid-template-columns: 270px 1fr;
+      border-top: 1px solid var(--rule);
+    }
+
+    .guard-list {
+      border-right: 1px solid var(--rule);
+      background: var(--surface-alt);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .guard-item {
+      text-align: left;
+      appearance: none;
+      border: none;
+      border-bottom: 1px solid var(--rule);
+      background: transparent;
+      padding: 12px 14px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      transition: background-color 100ms ease;
+    }
+
+    .guard-item:last-child { border-bottom: none; }
+    .guard-item:hover { background: #E2E8F0; }
+    .guard-item.active {
+      background: var(--surface);
+      border-left: 3px solid var(--cobalt);
+    }
+
+    .guard-item-name {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .guard-item-sub {
+      font-size: 12px;
+      color: var(--ink-faint);
+    }
+
+    .guard-detail {
+      padding: 16px 18px;
+      background: var(--surface);
+    }
+
+    .guard-kv {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin: 12px 0;
+    }
+
+    .kv-box {
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      background: var(--surface-alt);
+    }
+
+    .kv-label {
+      font-size: 12px;
+      color: var(--ink-faint);
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+
+    .kv-val {
+      font-size: 13px;
+      color: var(--ink);
+      line-height: 1.55;
+    }
+
+    /* Module 5: Peer Cards & Tables */
+    .peer-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .peer-card {
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      overflow: hidden;
+    }
+
+    .peer-head {
+      background: var(--surface-alt);
+      border-bottom: 1px solid var(--rule);
+      padding: 10px 12px;
+      font-weight: 700;
+      font-size: 14px;
+      color: var(--ink);
+    }
+
+    .peer-body {
+      padding: 12px;
+      font-size: 13px;
+      color: var(--ink-muted);
+      line-height: 1.6;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .peer-pick {
+      background: var(--teal-bg);
+      border: 1px solid var(--teal-border);
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      color: var(--ink);
+    }
+
+    .peer-skip {
+      background: var(--surface-alt);
+      border: 1px solid var(--rule);
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+    }
+
+    .data-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+    }
+
+    .data-table th, .data-table td {
+      border: 1px solid var(--rule);
+      padding: 10px 12px;
+      text-align: left;
+      vertical-align: top;
+    }
+
+    .data-table th {
+      background: var(--surface-alt);
+      color: var(--ink);
+      font-weight: 700;
+    }
+
+    .data-table td {
+      color: var(--ink-muted);
+      background: var(--surface);
+      line-height: 1.55;
+    }
+
+    .data-table td strong {
+      color: var(--ink);
+    }
+
+    /* Roadmap & Decisions */
+    .roadmap-chain {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      gap: 8px;
+      margin-bottom: 18px;
+    }
+
+    .phase-card {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-top: 3px solid var(--rule-strong);
+      border-radius: var(--radius-sm);
+      padding: 10px;
+      font-size: 12.5px;
+    }
+
+    .phase-card.done {
+      border-top-color: var(--teal);
+      background: var(--teal-bg);
+      border-color: var(--teal-border);
+    }
+
+    .phase-card.next {
+      border-top-color: var(--cobalt);
+    }
+
+    .phase-id {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      font-size: 12px;
+      color: var(--ink);
+      margin-bottom: 4px;
+    }
+
+    .phase-title {
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 4px;
+      line-height: 1.4;
+    }
+
+    .phase-desc {
+      font-size: 12px;
+      color: var(--ink-muted);
+      line-height: 1.45;
+    }
+
+    .decision-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .decision-card {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-sm);
+      padding: 14px 16px;
+    }
+
+    .decision-q {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 7px;
+    }
+
+    .decision-default {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--cobalt);
+      background: var(--cobalt-bg);
+      border: 1px solid var(--cobalt-border);
+      border-radius: var(--radius-sm);
+      padding: 7px 10px;
+      margin-bottom: 7px;
+    }
+
+    .decision-why {
+      font-size: 13px;
+      color: var(--ink-muted);
+      line-height: 1.55;
+    }
+
+    /* SVG interactive states */
+    .svg-node rect {
+      transition: stroke-width 120ms ease, fill 120ms ease;
+    }
+    .svg-node.is-current rect {
+      stroke: #1D4ED8 !important;
+      stroke-width: 2.5 !important;
+      fill: #EFF6FF !important;
+    }
+    .svg-node.is-warn rect {
+      stroke: #B45309 !important;
+      stroke-width: 2.5 !important;
+      fill: #FFFBEB !important;
+    }
+    .svg-node.is-danger rect {
+      stroke: #BE123C !important;
+      stroke-width: 2.5 !important;
+      fill: #FFF1F2 !important;
+    }
+    .svg-node.is-ok rect {
+      stroke: #0F766E !important;
+      stroke-width: 2.5 !important;
+      fill: #F0FDFA !important;
+    }
+
+    /* Responsive */
+    @media (max-width: 1020px) {
+      .shell { grid-template-columns: 1fr; }
+      .toc {
+        position: static;
+        height: auto;
+        border-right: none;
+        border-bottom: 1px solid var(--rule);
+        padding: 14px 16px;
+      }
+      .toc-list { flex-direction: row; flex-wrap: wrap; gap: 6px; }
+      .toc-meta { display: none; }
+      .main { padding: 20px 16px 60px; }
+      .highlight-grid,
+      .peer-grid,
+      .roadmap-chain { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .dual-cols,
+      .sim-controls,
+      .compare-cards,
+      .stepper-layout,
+      .split-grid,
+      .guard-layout,
+      .decision-grid,
+      .guard-kv,
+      .projector-note {
+        grid-template-columns: 1fr;
+      }
+      .dual-col:first-child,
+      .stepper-svg-pane,
+      .guard-list {
+        border-right: none;
+        border-bottom: 1px solid var(--rule);
+      }
+      .cache-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <!-- Sidebar TOC -->
+    <aside class="toc" aria-label="大白话阅读目录">
+      <div class="toc-brand">
+        <div class="toc-brand-title">runko · 上下文压缩</div>
+        <div class="toc-brand-sub">大白话交互图解版</div>
+      </div>
+      <nav>
+        <ul class="toc-list" id="tocList">
+          <li><a class="toc-link active" href="#intro"><span class="toc-num">00</span>30 秒先看懂</a></li>
+          <li><a class="toc-link" href="#ledger"><span class="toc-num">01</span>怎么做到不删记录</a></li>
+          <li><a class="toc-link" href="#watermark"><span class="toc-num">02</span>怎么算脑子快满了</a></li>
+          <li><a class="toc-link" href="#loop"><span class="toc-num">03</span>自动整理一步步干嘛</a></li>
+          <li><a class="toc-link" href="#guards"><span class="toc-num">04</span>怎么防失忆与避坑</a></li>
+          <li><a class="toc-link" href="#benchmark"><span class="toc-num">05</span>三家对比与旧案改进</a></li>
+          <li><a class="toc-link" href="#roadmap"><span class="toc-num">06</span>施工步骤与待拍板</a></li>
+        </ul>
+      </nav>
+      <div class="toc-meta">
+        <div class="toc-meta-row"><span>当前进度</span><span>方案已定 · 待开工</span></div>
+        <div class="toc-meta-row"><span>数据库改动</span><span style="color:var(--teal);font-weight:700">一张表都不用改</span></div>
+        <div style="margin-top:6px;">
+          <a href="../logic/engine/tech/compaction.html">详细技术文档</a>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main -->
+    <main class="main">
+      <!-- 00: Intro -->
+      <section class="section" id="intro">
+        <div class="hero">
+          <div class="hero-top">
+            <h1>大白话讲透：Runko 自动压缩上下文（Compaction）</h1>
+            <div class="hero-badges">
+              <span class="badge cobalt">不删聊天记录</span>
+              <span class="badge teal">数据库零改表</span>
+              <span class="badge amber">一轮跑再多步也不撞墙</span>
+            </div>
+          </div>
+          <p class="hero-lead">
+            <strong>一句话说清：</strong>大模型的“脑容量”（上下文窗口）是有限的。AI 帮我们读几十个文件、跑十几次命令后，塞满就会报错死掉。
+            自动压缩就是在快满的时候，让 AI 把前面冗长的旧对话揉成一页<strong>「交接笔记」</strong>，再贴上关键待办和最近几句原文，腾出空间接着干——
+            <strong>而且你聊天窗口里的历史记录一行都不会少</strong>。
+          </p>
+
+          <div class="diagram-wrap" style="margin-bottom:14px;padding:12px;">
+            <svg viewBox="0 0 920 155" width="100%" role="img" aria-label="以前撞墙报错与现在自动压缩对比图">
+              <defs>
+                <marker id="arr-gray" markerWidth="7" markerHeight="5" refX="6" refY="2.5" orient="auto">
+                  <path d="M0,0 L7,2.5 L0,5 Z" fill="#64748B" />
+                </marker>
+                <marker id="arr-teal" markerWidth="7" markerHeight="5" refX="6" refY="2.5" orient="auto">
+                  <path d="M0,0 L7,2.5 L0,5 Z" fill="#0F766E" />
+                </marker>
+              </defs>
+
+              <!-- Before -->
+              <text x="16" y="34" font-size="13" font-weight="700" fill="#BE123C">以前（没压缩）：</text>
+              <rect x="135" y="14" width="130" height="34" rx="4" fill="#F1F5F9" stroke="#CBD5E1" />
+              <text x="200" y="35" text-anchor="middle" font-size="12.5" fill="#0F172A">读了 15 个大文件</text>
+              <path d="M265,31 L295,31" stroke="#64748B" stroke-width="1.5" marker-end="url(#arr-gray)" />
+
+              <rect x="297" y="14" width="130" height="34" rx="4" fill="#F1F5F9" stroke="#CBD5E1" />
+              <text x="362" y="35" text-anchor="middle" font-size="12.5" fill="#0F172A">跑命令吐大段日志</text>
+              <path d="M427,31 L457,31" stroke="#64748B" stroke-width="1.5" marker-end="url(#arr-gray)" />
+
+              <rect x="459" y="14" width="135" height="34" rx="4" fill="#FFF1F2" stroke="#FECDD3" />
+              <text x="526" y="35" text-anchor="middle" font-size="12.5" font-weight="700" fill="#BE123C">脑容量 100% 塞满</text>
+              <path d="M594,31 L624,31" stroke="#64748B" stroke-width="1.5" marker-end="url(#arr-gray)" />
+
+              <rect x="626" y="14" width="270" height="34" rx="4" fill="#FFF1F2" stroke="#BE123C" stroke-width="1.5" />
+              <text x="761" y="35" text-anchor="middle" font-size="12.5" font-weight="700" fill="#BE123C">直接报错死掉，只能重开新对话</text>
+
+              <!-- Now -->
+              <text x="16" y="112" font-size="13" font-weight="700" fill="#0F766E">现在（新方案）：</text>
+              <rect x="135" y="92" width="130" height="34" rx="4" fill="#F1F5F9" stroke="#CBD5E1" />
+              <text x="200" y="113" text-anchor="middle" font-size="12.5" fill="#0F172A">聊天越来越长</text>
+              <path d="M265,109 L295,109" stroke="#0F766E" stroke-width="1.5" marker-end="url(#arr-teal)" />
+
+              <rect x="297" y="92" width="145" height="34" rx="4" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5" />
+              <text x="369" y="113" text-anchor="middle" font-size="12.5" font-weight="700" fill="#B45309">到 80% 自动停一停</text>
+              <path d="M442,109 L472,109" stroke="#0F766E" stroke-width="1.5" marker-end="url(#arr-teal)" />
+
+              <rect x="474" y="92" width="190" height="34" rx="4" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.5" />
+              <text x="569" y="113" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1D4ED8">写一页交接笔记 + 贴便签</text>
+              <path d="M664,109 L694,109" stroke="#0F766E" stroke-width="1.5" marker-end="url(#arr-teal)" />
+
+              <rect x="696" y="92" width="200" height="34" rx="4" fill="#F0FDFA" stroke="#0F766E" stroke-width="1.5" />
+              <text x="796" y="113" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0F766E">腾出 70% 空间接着干到完工</text>
+            </svg>
+          </div>
+
+          <div class="highlight-grid">
+            <div class="highlight-box">
+              <div class="highlight-title">① 一轮干几十步也不怕爆</div>
+              <div class="highlight-desc">不用等到这一轮结束。AI 每往下走一步前都会看一眼剩余空间，快满了当场整理完再走下一步。</div>
+            </div>
+            <div class="highlight-box">
+              <div class="highlight-title">② 原来数据库一行都不用改</div>
+              <div class="highlight-desc">交接笔记直接作为一条普通聊天消息存进老表，SQLite、Postgres、MySQL、Mongo、Cloudflare 全部直接兼容。</div>
+            </div>
+            <div class="highlight-box">
+              <div class="highlight-title">③ 不搞「后台偷偷压」的玄学</div>
+              <div class="highlight-desc">压缩全在主流程里顺手完成：你点「停止」立刻取消不留脏数据，服务器重启搬家也不怕半截丢失。</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Plain 4-layer diagram -->
+        <div class="diagram-wrap">
+          <div style="font-size:14px;font-weight:700;margin-bottom:10px;">整个系统四层是怎么配合的？</div>
+          <svg viewBox="0 0 940 276" width="100%" role="img" aria-label="四层通俗分工图">
+            <defs>
+              <marker id="arr-s" markerWidth="7" markerHeight="5" refX="6" refY="2.5" orient="auto">
+                <path d="M0,0 L7,2.5 L0,5 Z" fill="#64748B" />
+              </marker>
+            </defs>
+
+            <rect x="12" y="10" width="916" height="54" rx="5" fill="#F1F5F9" stroke="#94A3B8" stroke-dasharray="5,3" />
+            <text x="28" y="33" font-size="13.5" font-weight="700" fill="#0F172A">1. 你看到的聊天界面（网页 / 命令行）</text>
+            <text x="28" y="52" font-size="12.5" fill="#475569">负责：给你提供 /compact 命令；正在整理时显示「整理中」；把交接笔记画成可折叠的分隔卡片；历史永远全量显示。</text>
+
+            <path d="M470,64 L470,80" stroke="#64748B" stroke-width="1.5" marker-end="url(#arr-s)" />
+
+            <rect x="12" y="82" width="916" height="56" rx="5" fill="#EFF6FF" stroke="#93C5FD" />
+            <text x="28" y="106" font-size="13.5" font-weight="700" fill="#1D4ED8">2. 会话大管家（管排队、抢权限、多台机器协同）</text>
+            <text x="28" y="126" font-size="12.5" fill="#1E3A8A">负责：你手动点整理时，确保此刻没有别人在跑这个对话；太长的老对话提前只摘最后一次笔记之后的片段交给引擎。</text>
+
+            <path d="M470,138 L470,154" stroke="#64748B" stroke-width="1.5" marker-end="url(#arr-s)" />
+
+            <rect x="12" y="156" width="916" height="60" rx="5" fill="#FFFBEB" stroke="#D97706" stroke-width="1.8" />
+            <text x="28" y="180" font-size="13.5" font-weight="700" fill="#B45309">3. 核心执行引擎 — 真正的干活主力</text>
+            <text x="28" y="201" font-size="12.5" fill="#0F172A">负责：每步算还剩多少脑容量 → 够线就叫 AI 写交接笔记 → 贴三张防失忆便签 → 失败连着 3 次就自动停手防烧钱。</text>
+
+            <path d="M470,216 L470,232" stroke="#64748B" stroke-width="1.5" marker-end="url(#arr-s)" />
+
+            <rect x="12" y="234" width="916" height="34" rx="5" fill="#F0FDFA" stroke="#0F766E" />
+            <text x="28" y="256" font-size="13" font-weight="700" fill="#0F766E">4. 底层数据库（SQLite / Postgres / MySQL / MongoDB / Cloudflare）</text>
+            <text x="912" y="256" text-anchor="end" font-size="12.5" font-weight="700" fill="#0F766E">完全不用改表结构</text>
+          </svg>
+
+          <details class="tech-drawer">
+            <summary>给研发看：上面四层分别对应仓库里的哪些包和文件？</summary>
+            <div class="drawer-body">
+              <ul>
+                <li><strong>聊天界面</strong>：<code>apps/web</code> 与 <code>apps/chat-shared</code>（提供 HTTP 接口与斜杠命令）。</li>
+                <li><strong>会话大管家</strong>：<code>@runko/agent</code>（轮编排运行时、<code>buildResumeState</code>、<code>runtime.compact()</code>）。</li>
+                <li><strong>核心执行引擎</strong>：<code>@runko/core</code>（<code>loop.ts</code> 的 <code>runTurn</code>、<code>session.ts</code> 与新增 <code>compaction/</code> 模块）。</li>
+                <li><strong>底层数据库</strong>：<code>@runko/persist-kysely</code>、<code>persist-mongo</code>、<code>durable-object</code> 全部零改表。</li>
+              </ul>
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <!-- 01: Dual Ledger -->
+      <section class="section" id="ledger">
+        <div class="section-head">
+          <h2><span class="section-idx">01</span>怎么做到「不删聊天记录」又「给模型腾出空间」？</h2>
+          <span class="section-tag">只往后记、不撕旧页的流水账</span>
+        </div>
+        <p class="prose">
+          你可以把它想象成<strong>「银行流水账本 vs 给新员工的摘抄便条」</strong>：
+          左边是数据库里的完整流水账，只往后追加、从不撕掉旧页，所以你在网页上往上翻能看到全部记录；
+          右边是每次调大模型之前，程序现场挑出来的「真正发给 AI 的消息」。点击下面四个场景看看两边怎么变：
+        </p>
+
+        <div class="panel">
+          <div class="panel-bar">
+            <div class="panel-title">点点看四种情况：</div>
+            <div class="btn-group" id="ledgerScenarioBtns">
+              <button type="button" class="btn active" data-scenario="before">① 刚开始聊</button>
+              <button type="button" class="btn" data-scenario="cp1">② 写了一页交接笔记</button>
+              <button type="button" class="btn" data-scenario="manualFollow">③ 手动 /compact 后又发一句</button>
+              <button type="button" class="btn" data-scenario="chained">④ 聊久了压第二次</button>
+            </div>
+          </div>
+
+          <div class="dual-cols">
+            <div class="dual-col">
+              <div class="col-header">
+                <span class="col-header-title">左栏：你看到的聊天记录（完整不删）</span>
+                <span class="col-header-sub" id="ledgerLeftStats">6 条</span>
+              </div>
+              <div class="msg-stack" id="ledgerLeftList"></div>
+            </div>
+
+            <div class="dual-col">
+              <div class="col-header">
+                <span class="col-header-title">右栏：这次发给大模型的（精简视图）</span>
+                <span class="col-header-sub" id="ledgerRightStats">6 条</span>
+              </div>
+              <div class="msg-stack" id="ledgerRightList"></div>
+            </div>
+          </div>
+
+          <div class="projector-note" id="ledgerNote"></div>
+        </div>
+
+        <details class="tech-drawer">
+          <summary>给研发看：切点是怎么精准切、不会把工具调用和结果拆散的？</summary>
+          <div class="drawer-body">
+            在 runko 的单账本设计里，模型「发起一次工具调用」和「工具返回结果」存在<strong>同一条</strong> assistant 消息的部件里。
+            交接笔记只在元数据里记一个切点 <code>upToMessageId</code>（表示这条消息含以前都被总结掉了）。每次调模型前从后往前找最后一条带 <code>metadata.compaction</code> 的消息，输出 <code>[最新交接笔记, ...切点之后的普通消息]</code>。因为切点落在消息边界上，结构上就不可能切出孤儿工具结果。
+          </div>
+        </details>
+      </section>
+
+      <!-- 02: Watermark Simulator -->
+      <section class="section" id="watermark">
+        <div class="section-head">
+          <h2><span class="section-idx">02</span>怎么算「脑子快满了」？一个旧坑与模拟器</h2>
+          <span class="section-tag">修掉虚高累加 Bug · 算清真实剩余空间</span>
+        </div>
+        <p class="prose">
+          调研现有代码时，我们挖出一个大坑：<strong>以前计费时把一轮里每一步的字数全加在了一起</strong>（比如 AI 连续跑了 5 步、每步脑子里其实只有 3 万字，总账却记成 15 万字）。如果拿这个总账当脑容量，刚干 5 步就会误以为快爆了！
+          新做法改成：<strong>只看最后那一步</strong>模型实际汇报的「脑子里装了多少字」，加上刚读进来还没发给模型的新文件字数。下面你可以亲手点按钮试试：
+        </p>
+
+        <div class="panel">
+          <div class="panel-bar">
+            <div class="panel-title">调一下参数，或者点按钮喂给 AI 各种内容：</div>
+            <div class="btn-group" id="windowPresetBtns">
+              <button type="button" class="btn" data-win="128000">128k（小脑容量）</button>
+              <button type="button" class="btn active" data-win="200000">200k（常见模型）</button>
+              <button type="button" class="btn" data-win="1000000">1M（超大模型）</button>
+            </div>
+          </div>
+
+          <div class="sim-controls">
+            <div style="font-size:13px;color:var(--ink-muted);">
+              <div>固定说明书（压不掉）：<strong class="mono" id="simOverheadLabel">12k</strong></div>
+              <div>留给 AI 回复的缓冲：<strong class="mono" id="simReserveLabel">32k</strong></div>
+            </div>
+
+            <div class="slider-field">
+              <div class="slider-label">
+                <span>满到百分之多少自动整理</span>
+                <strong id="ratioVal">80%</strong>
+              </div>
+              <input type="range" id="ratioSlider" min="65" max="90" value="80" />
+            </div>
+
+            <div class="slider-field">
+              <div class="slider-label">
+                <span>最多留多少最近原文不压</span>
+                <strong id="tailVal">16k</strong>
+              </div>
+              <input type="range" id="tailSlider" min="0" max="40" step="4" value="16" />
+            </div>
+          </div>
+
+          <div class="sim-actions">
+            <button type="button" class="btn" id="actSmall">+ 聊一句普通话 (+6k)</button>
+            <button type="button" class="btn" id="actRead">+ AI 读了个大文件 (+48k)</button>
+            <button type="button" class="btn" id="actBash">+ AI 跑命令吐了一堆日志 (+22k)</button>
+            <button type="button" class="btn amber-btn" id="actManual">手动 /compact 整理</button>
+            <button type="button" class="btn crimson-btn" id="actReactive">模拟「算少了突然撞墙」</button>
+            <button type="button" class="btn crimson-btn" id="actFail">模拟「整理接口报错 (+1)」</button>
+            <button type="button" class="btn" id="actReset" style="margin-left:auto;">重来</button>
+          </div>
+
+          <div class="meter-box">
+            <div class="meter-header">
+              <div style="font-size:14px;font-weight:700;">
+                当前模型脑子里实际装了：<span class="mono" id="simActiveReadout">26k / 200k</span>
+                <span id="simStateBadge" class="badge teal" style="margin-left:8px;">空间充足</span>
+              </div>
+              <div style="font-size:12.5px;color:var(--ink-muted);" id="simFormulaReadout"></div>
+            </div>
+
+            <div class="meter-track-wrap">
+              <div class="threshold-marker" id="thresholdLine" style="left: 73%">
+                <div class="threshold-tag" id="thresholdTag">整理线 147k</div>
+              </div>
+              <div class="meter-track" id="meterTrack">
+                <div class="seg seg-overhead" id="segOverhead" style="width:6%">12k</div>
+                <div class="seg seg-compressible" id="segCompress" style="width:4%"></div>
+                <div class="seg seg-tail" id="segTail" style="width:3%"></div>
+                <div class="seg seg-overflow" id="segOverflow" style="width:0%"></div>
+                <div class="seg seg-reserve" id="segReserve" style="width:16%">留给回复</div>
+              </div>
+            </div>
+
+            <div class="meter-legend">
+              <span class="legend-item"><span class="swatch" style="background:#64748B"></span>固定说明书（系统提示+工具介绍，压不掉）</span>
+              <span class="legend-item"><span class="swatch" style="background:var(--cobalt)"></span>可以揉进交接笔记的旧对话</span>
+              <span class="legend-item"><span class="swatch" style="background:var(--teal)"></span>留着的最近几句原文</span>
+              <span class="legend-item"><span class="swatch" style="background:var(--amber)"></span>自动整理线</span>
+              <span class="legend-item"><span class="swatch" style="background:#CBD5E1"></span>留给模型写回答的空位</span>
+            </div>
+          </div>
+
+          <div class="compare-cards">
+            <div class="readout-card bug">
+              <div class="readout-label">如果按旧做法（把每一步全加起来）</div>
+              <div class="readout-value" id="simCumulativeVal">26k</div>
+              <div class="readout-desc">旧账本把第 1 步、第 2 步、第 3 步的输入全部加起来，数字会越滚越虚高，动不动误以为爆了。</div>
+            </div>
+            <div class="readout-card new">
+              <div class="readout-label">新做法：模型此刻实际背着多重</div>
+              <div class="readout-value" id="simStepVal">26k</div>
+              <div class="readout-desc">只看上一步模型实报的大小 + 刚刚新增的这几条消息，不多算、不漏算。</div>
+            </div>
+          </div>
+
+          <div class="sim-log" id="simLog" aria-live="polite"></div>
+        </div>
+
+        <details class="tech-drawer">
+          <summary>给研发看：中英文混杂时估算不准怎么办？</summary>
+          <div class="drawer-body">
+            之前代码一律按「总字符数 ÷ 4」估算，中文和截图会严重低估。新方案改为：英文/代码按字符 ÷ 3.5，中文等非 ASCII 字符按 ÷ 1.5，图片按每张 1500 tokens 保守估算，并把固定说明书（<code>system + tools</code>）计入压缩后水位，避免压缩后依然超出阈值反复死循环。
+          </div>
+        </details>
+      </section>
+
+      <!-- 03: Step Loop & Prefix Cache -->
+      <section class="section" id="loop">
+        <div class="section-head">
+          <h2><span class="section-idx">03</span>自动整理的时候，系统一步步在干嘛？</h2>
+          <span class="section-tag">4 种真实路径 + 省钱秘密</span>
+        </div>
+        <p class="prose">
+          大模型的计费有个核心规律：<strong>只要你前面发过的内容一字不动，下次接着发只需要付极低的「缓存命中费」（省钱又快）；一旦改动前面一个字，整段缓存作废重算。</strong>
+          所以平时绝不乱改历史；真到要写交接笔记时，甚至要连工具列表一起原样带上（只是禁止调用），才能在写笔记这最后一把里把缓存省钱用足。点点下面 4 种情况走一遍流程：
+        </p>
+
+        <div class="panel">
+          <div class="panel-bar">
+            <div class="btn-group" id="flowScenarioBtns">
+              <button type="button" class="btn active" data-flow="normal">情况 1：平时正常推进</button>
+              <button type="button" class="btn" data-flow="auto">情况 2：半路触发自动整理</button>
+              <button type="button" class="btn" data-flow="ptl">情况 3：连写笔记都嫌太长</button>
+              <button type="button" class="btn" data-flow="abort">情况 4：整理一半点停止/搬家</button>
+            </div>
+            <div class="btn-group">
+              <button type="button" class="btn" id="flowPrev">上一步</button>
+              <button type="button" class="btn active" id="flowNext">下一步</button>
+            </div>
+          </div>
+
+          <div class="stepper-layout">
+            <div class="stepper-svg-pane">
+              <svg viewBox="0 0 540 310" width="100%" role="img" aria-label="系统执行一步与整理上下文的大白话流程图">
+                <defs>
+                  <marker id="arr" markerWidth="7" markerHeight="5" refX="6" refY="2.5" orient="auto">
+                    <path d="M0,0 L7,2.5 L0,5 Z" fill="#64748B" />
+                  </marker>
+                </defs>
+
+                <path d="M130,52 L130,78" stroke="#64748B" stroke-width="1.5" marker-end="url(#arr)" />
+                <path d="M130,118 L130,144" stroke="#64748B" stroke-width="1.5" marker-end="url(#arr)" />
+                <path d="M235,100 L295,100" stroke="#D97706" stroke-width="1.5" marker-end="url(#arr)" />
+                <path d="M405,122 L405,146" stroke="#D97706" stroke-width="1.5" marker-end="url(#arr)" />
+                <path d="M405,188 L405,214" stroke="#0F766E" stroke-width="1.5" marker-end="url(#arr)" />
+                <path d="M295,235 L235,172" stroke="#0F766E" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#arr)" />
+                <path d="M130,186 L130,214" stroke="#64748B" stroke-width="1.5" marker-end="url(#arr)" />
+
+                <g class="svg-node" id="node-prep">
+                  <rect x="25" y="12" width="210" height="40" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.3" />
+                  <text x="130" y="30" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0F172A">1. 检查有没有停止或插话</text>
+                  <text x="130" y="45" text-anchor="middle" font-size="11.5" fill="#475569">先把用户刚插的话收进账本</text>
+                </g>
+
+                <g class="svg-node" id="node-check">
+                  <rect x="25" y="78" width="210" height="42" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.3" />
+                  <text x="130" y="96" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0F172A">2. 看看脑容量到 80% 了吗？</text>
+                  <text x="130" y="112" text-anchor="middle" font-size="11.5" fill="#475569">没到就直接往下；到了往右拐</text>
+                </g>
+
+                <g class="svg-node" id="node-call">
+                  <rect x="25" y="144" width="210" height="42" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.3" />
+                  <text x="130" y="162" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0F172A">3. 拿最新精简视角问模型</text>
+                  <text x="130" y="178" text-anchor="middle" font-size="11.5" fill="#475569">如真意外撞墙 413，当场全压重跑</text>
+                </g>
+
+                <g class="svg-node" id="node-done">
+                  <rect x="25" y="214" width="210" height="42" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.3" />
+                  <text x="130" y="232" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0F172A">4. 记下实际大小并存盘</text>
+                  <text x="130" y="248" text-anchor="middle" font-size="11.5" fill="#475569">只追加不删旧，推进到下一步</text>
+                </g>
+
+                <!-- Right branch -->
+                <g class="svg-node" id="node-fork">
+                  <rect x="295" y="78" width="225" height="44" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.3" />
+                  <text x="407" y="96" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0F172A">A. 原班前缀让模型写笔记</text>
+                  <text x="407" y="112" text-anchor="middle" font-size="11.5" fill="#475569">太长发不出去就丢最老 1/4 重试</text>
+                </g>
+
+                <g class="svg-node" id="node-note">
+                  <rect x="295" y="146" width="225" height="42" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.3" />
+                  <text x="407" y="164" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0F172A">B. 选切点 + 贴三张程序便签</text>
+                  <text x="407" y="180" text-anchor="middle" font-size="11.5" fill="#475569">留最近原文 · 贴计划/技能/文件</text>
+                </g>
+
+                <g class="svg-node" id="node-save">
+                  <rect x="295" y="214" width="225" height="42" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.3" />
+                  <text x="407" y="232" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0F172A">C. 笔记写进账本（或中断撤回）</text>
+                  <text x="407" y="248" text-anchor="middle" font-size="11.5" fill="#475569">点停止则零写入 · 否则轻量回到第3步</text>
+                </g>
+              </svg>
+            </div>
+
+            <div class="stepper-detail-pane">
+              <div class="step-progress">
+                <span class="step-pill" id="flowStepLabel">第 1 步 / 共 4 步</span>
+                <span class="badge" id="flowTagLabel">正常推进</span>
+              </div>
+              <div class="step-box">
+                <h4 id="flowStepTitle"></h4>
+                <p id="flowStepDesc"></p>
+                <div class="step-tip" id="flowStepTip"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="cache-strip">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+              <strong style="font-size:14px;">为什么平时不动旧消息，只在 80% 时来一次大的？</strong>
+              <span style="font-size:12.5px;color:var(--ink-muted);">一句话：每次改前面内容都会让模型缓存作废重算一次，所以必须少折腾</span>
+            </div>
+            <div class="cache-grid">
+              <div class="cache-cell cold">
+                <div class="cache-cell-title">第 1 步 · 建缓存</div>
+                <div class="cache-cell-meta">把说明书和首条消息算一遍存进缓存</div>
+              </div>
+              <div class="cache-cell warm">
+                <div class="cache-cell-title">第 2~20 步 · 一直省钱</div>
+                <div class="cache-cell-meta">前面一个字没改，模型直接复用缓存</div>
+              </div>
+              <div class="cache-cell warm">
+                <div class="cache-cell-title">写交接笔记 · 最后吃缓存</div>
+                <div class="cache-cell-meta">用一模一样的前缀让 AI 总结，超便宜</div>
+              </div>
+              <div class="cache-cell cold">
+                <div class="cache-cell-title">刚压完第 1 步 · 重算一次</div>
+                <div class="cache-cell-meta">前面换成短笔记，花一次小钱重建缓存</div>
+              </div>
+              <div class="cache-cell warm">
+                <div class="cache-cell-title">紧接着干活 · 继续省钱</div>
+                <div class="cache-cell-meta">脑子从 16 万字瘦身到 2.8 万字，跑得飞快</div>
+              </div>
+              <div class="cache-cell warm">
+                <div class="cache-cell-title">隔很久再聊（后续进阶）</div>
+                <div class="cache-cell-meta">缓存本来也过期了，顺手把旧大日志清掉</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 04: Anti-amnesia & Guards -->
+      <section class="section" id="guards">
+        <div class="section-head">
+          <h2><span class="section-idx">04</span>怎么防 AI 失忆？哪些时刻绝不能压？</h2>
+          <span class="section-tag">三张便签 + 5 个安全禁区</span>
+        </div>
+        <p class="prose">
+          光让 AI 自己写总结有个通病：<strong>它经常会忘了自己改到哪行、之前试错放弃了什么方法、或者忘记自己读过哪些规范。</strong>
+          所以我们在它写完总结后，由程序自动补充“硬事实”；同时定下 5 条死规矩，保证关键时刻绝不把会话搞坏。
+        </p>
+
+        <!-- Part A: 3 sticky notes -->
+        <div class="panel" style="margin-bottom:18px;">
+          <div class="panel-bar">
+            <div class="panel-title">A. 防失忆：摘要模板记“踩过的坑” + 程序直接贴三张便签</div>
+            <div class="btn-group" id="rehydrateModeBtns">
+              <button type="button" class="btn active" data-rehydrate="paths">默认：只贴文件路径（省流量、更快）</button>
+              <button type="button" class="btn" data-rehydrate="content">进阶：直接贴进最近 5 个文件的最新内容</button>
+            </div>
+          </div>
+          <div class="panel-body">
+            <div class="split-grid">
+              <div>
+                <div style="font-size:13px;font-weight:700;margin-bottom:6px;">最终交接笔记里额外附带的三张便签：</div>
+                <div class="note-preview" id="rehydratePreview"></div>
+              </div>
+              <div>
+                <div style="font-size:13px;font-weight:700;margin-bottom:6px;">这么设计有什么妙处？</div>
+                <div id="rehydrateExplain" style="font-size:13.5px;color:var(--ink-muted);line-height:1.65;"></div>
+                <div class="readstate-banner" id="readStateBanner"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Part B: 5 Forbidden / Guarded moments -->
+        <div class="panel">
+          <div class="panel-bar">
+            <div class="panel-title">B. 5 种特殊时刻怎么处理？（点左侧看规则）</div>
+            <span class="badge crimson">踩错就会让对话永久报错卡死</span>
+          </div>
+          <div class="guard-layout">
+            <div class="guard-list" id="guardList">
+              <button type="button" class="guard-item active" data-guard="suspended">
+                <span class="guard-item-name">1. AI 正停下来等你点「允许 / 拒绝」</span>
+                <span class="guard-item-sub">或正在等 ask-user 的回答</span>
+              </button>
+              <button type="button" class="guard-item" data-guard="handedOver">
+                <span class="guard-item-name">2. 服务器正在重启搬家（交接中）</span>
+                <span class="guard-item-sub">准备由另一台机器接着跑</span>
+              </button>
+              <button type="button" class="guard-item" data-guard="running">
+                <span class="guard-item-name">3. AI 这一轮还在跑着呢</span>
+                <span class="guard-item-sub">你突然想手动敲 /compact</span>
+              </button>
+              <button type="button" class="guard-item" data-guard="steer">
+                <span class="guard-item-name">4. 跑着跑着你刚插了一句话</span>
+                <span class="guard-item-sub">刚发了「等一下，换个做法」</span>
+              </button>
+              <button type="button" class="guard-item" data-guard="cloudflare">
+                <span class="guard-item-name">5. 跑在 Cloudflare 上（随时休眠）</span>
+                <span class="guard-item-sub">不能留后台零散任务</span>
+              </button>
+            </div>
+            <div class="guard-detail" id="guardDetail"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 05: Benchmark & Legacy Upgrades -->
+      <section class="section" id="benchmark">
+        <div class="section-head">
+          <h2><span class="section-idx">05</span>大厂三家怎么做的？跟我们 7 月旧想法比改了啥？</h2>
+          <span class="section-tag">Claude Code · Codex · Antigravity</span>
+        </div>
+
+        <div class="panel">
+          <div class="panel-bar">
+            <div class="panel-title">点切换看三组对比：</div>
+            <div class="btn-group" id="benchTabBtns">
+              <button type="button" class="btn active" data-tab="peers">① 三家各自学了哪几招</button>
+              <button type="button" class="btn" data-tab="legacy">② 相对 7 月旧方案改对了哪 5 件事</button>
+              <button type="button" class="btn" data-tab="v2">③ 以后再慢慢加的进阶玩法</button>
+            </div>
+          </div>
+          <div class="panel-body" id="benchTabBody"></div>
+        </div>
+      </section>
+
+      <!-- 06: Roadmap & 4 Questions -->
+      <section class="section" id="roadmap">
+        <div class="section-head">
+          <h2><span class="section-idx">06</span>接下来怎么落地？需要你拍板的 4 个小问题</h2>
+          <span class="section-tag">一共拆成 7 个小步，稳稳推进</span>
+        </div>
+
+        <div class="roadmap-chain">
+          <div class="phase-card done">
+            <div class="phase-id">第 0 步 · 已做完</div>
+            <div class="phase-title">文档与术语对齐</div>
+            <div class="phase-desc">3 篇设计文档和术语表已更新好</div>
+          </div>
+          <div class="phase-card next">
+            <div class="phase-id">第 1 步 · 底座</div>
+            <div class="phase-title">记账标签与算准水位</div>
+            <div class="phase-desc">修掉虚高累加坑，做好账本切片</div>
+          </div>
+          <div class="phase-card">
+            <div class="phase-id">第 2 步 · 压缩器</div>
+            <div class="phase-title">写交接笔记 + 贴便签</div>
+            <div class="phase-desc">保缓存总结、贴计划/技能/文件</div>
+          </div>
+          <div class="phase-card">
+            <div class="phase-id">第 3 步 · 主循环</div>
+            <div class="phase-title">步间自动压 + 熔断</div>
+            <div class="phase-desc">到 80% 自动触发、413 兜底、连败停手</div>
+          </div>
+          <div class="phase-card">
+            <div class="phase-id">第 4 步 · 大管家</div>
+            <div class="phase-title">多副本抢权与 DO 兼容</div>
+            <div class="phase-desc">手动整理抢锁、读历史跳过老账</div>
+          </div>
+          <div class="phase-card">
+            <div class="phase-id">第 5 步 · 网页端</div>
+            <div class="phase-title">/compact 与折叠卡片</div>
+            <div class="phase-desc">输入框命令、进度提示与展开摘要</div>
+          </div>
+          <div class="phase-card">
+            <div class="phase-id">第 6 步 · 验收</div>
+            <div class="phase-title">真机实测与文档收尾</div>
+            <div class="phase-desc">验证省缓存、长任务不死、刷页面不丢</div>
+          </div>
+        </div>
+
+        <div class="decision-grid">
+          <div class="decision-card">
+            <div class="decision-q">问题 1 · 一次全做完，还是先内核后网页？</div>
+            <div class="decision-default">建议：分两个 PR 连着合入（先内核 1~4 步，再网页第 5 步）</div>
+            <div class="decision-why">先把核心引擎和数据库验证测透再改网页前端，代码审起来清爽，出问题也好定位。</div>
+          </div>
+          <div class="decision-card">
+            <div class="decision-q">问题 2 · 文件便签默认只贴「路径」，还是直接贴「文件代码」？</div>
+            <div class="decision-default">建议：默认只贴路径列表；同时把「贴最新代码」做成一个开关</div>
+            <div class="decision-why">云沙盒在远程，每次压缩去读 5 个大文件会慢几秒；默认贴路径最快，谁想追求极致的压缩后连贯度可以一键打开开关。</div>
+          </div>
+          <div class="decision-card">
+            <div class="decision-q">问题 3 · 用户输入「/compact 顺便帮我加单测」怎么理解？</div>
+            <div class="decision-default">建议：光打 /compact 压完就停；后面带字就「按这要求压，压完接着把这事做了」</div>
+            <div class="decision-why">跟 Antigravity CLI 保持同一个习惯，用起来最顺手；底层接口里我们把「整理要求」和「后续新任务」分开传，很干净。</div>
+          </div>
+          <div class="decision-card">
+            <div class="decision-q">问题 4 · 压缩过程的状态广播怎么接监控？</div>
+            <div class="decision-default">建议：实时进度先走网页流吐给前端；监控事件先按未来 OTel 方案的字段起名</div>
+            <div class="decision-why">不用干等整个监控大重构做完才上线，以后直接无缝对接。</div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      function esc(str) {
+        return String(str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      /* ── Sidebar scroll spy ─────────────────────────────────────── */
+      var tocLinks = Array.prototype.slice.call(document.querySelectorAll(".toc-link"));
+      var sections = tocLinks.map(function (a) {
+        return document.querySelector(a.getAttribute("href"));
+      }).filter(Boolean);
+
+      if ("IntersectionObserver" in window) {
+        var obs = new IntersectionObserver(function (entries) {
+          entries.forEach(function (entry) {
+            if (entry.isIntersecting) {
+              var id = "#" + entry.target.id;
+              tocLinks.forEach(function (a) {
+                a.classList.toggle("active", a.getAttribute("href") === id);
+              });
+            }
+          });
+        }, { rootMargin: "-15% 0px -70% 0px" });
+        sections.forEach(function (s) { obs.observe(s); });
+      }
+
+      /* ── Module 1: Dual Ledger Projector ────────────────────────── */
+      var BASE = [
+        { seq: 1, id: "第1句", role: "你问", text: "帮我查一下登录刷新为啥会并发报错" },
+        { seq: 2, id: "第2句", role: "AI 干活", text: "读了 auth.ts（好大一篇 42k），发现缺了个并发锁" },
+        { seq: 3, id: "第3句", role: "你问", text: "顺便看下 401 自动重试那里对不对" },
+        { seq: 4, id: "第4句", role: "AI 干活", text: "跑了测试（输出一大堆日志 38k），确实连续发了两次刷新" },
+        { seq: 5, id: "第5句", role: "你问", text: "好，先用单飞锁把刷新包起来" },
+        { seq: 6, id: "第6句", role: "AI 干活", text: "已经改好了 auth.ts，正准备跑完整测试" }
+      ];
+
+      var SCENARIOS = {
+        before: {
+          ledger: BASE.map(function (m) { return Object.assign({}, m, { state: "active" }); }),
+          model: BASE.map(function (m) { return { role: m.role, src: m.id, text: m.text, kind: "active" }; }),
+          noteLeft: "<strong>数据库里存了 6 条</strong>：全都是普通聊天消息，没有新增任何数据库表或字段。",
+          noteRight: "<strong>发给模型 6 条</strong>：还没到整理线，所以把前面说过的 6 条原封不动全发给模型。"
+        },
+        cp1: {
+          ledger: [
+            Object.assign({}, BASE[0], { state: "dimmed" }),
+            Object.assign({}, BASE[1], { state: "dimmed" }),
+            Object.assign({}, BASE[2], { state: "dimmed" }),
+            Object.assign({}, BASE[3], { state: "dimmed" }),
+            Object.assign({}, BASE[4], { state: "tail" }),
+            Object.assign({}, BASE[5], { state: "tail" }),
+            {
+              seq: 7,
+              id: "笔记1",
+              role: "交接笔记（自动生成）",
+              text: "【前情摘要】已查明 auth.ts 并发刷新缺锁、401 重试重复触发【程序便签】当前计划 + 已读文件清单（切点：第4句含以前已打包）",
+              state: "cp"
+            }
+          ],
+          model: [
+            {
+              role: "交接笔记（放最前面）",
+              src: "笔记1",
+              text: "【系统框定：这是早期对话摘要，不是用户新发言】已查明竞态原因与 401 问题 + 程序贴好的待办和文件清单。",
+              kind: "cp"
+            },
+            { role: "你问（保留最近原文）", src: "第5句", text: BASE[4].text, kind: "tail" },
+            { role: "AI 干活（保留最近原文）", src: "第6句", text: BASE[5].text, kind: "tail" }
+          ],
+          noteLeft: "<strong>一条没删！</strong> 第 1~4 句只是在界面上变淡或折在笔记上面，你随时都能翻回去看。",
+          noteRight: "<strong>脑子瞬间轻松：</strong> 模型只看「笔记1 + 最近 2 句原文」。那两大坨 42k/38k 的旧文件日志全不用再重复发了！"
+        },
+        manualFollow: {
+          ledger: [
+            Object.assign({}, BASE[0], { state: "dimmed" }),
+            Object.assign({}, BASE[1], { state: "dimmed" }),
+            Object.assign({}, BASE[2], { state: "dimmed" }),
+            Object.assign({}, BASE[3], { state: "dimmed" }),
+            Object.assign({}, BASE[4], { state: "dimmed" }),
+            Object.assign({}, BASE[5], { state: "dimmed" }),
+            {
+              seq: 7,
+              id: "笔记1",
+              role: "交接笔记（手动 /compact）",
+              text: "【前情摘要】已按要求重点保留 singleFlight 改造决策（切点：第6句含以前全打包）",
+              state: "cp"
+            },
+            {
+              seq: 8,
+              id: "第7句",
+              role: "你问",
+              text: "现在给单飞锁补齐并发超时的单元测试",
+              state: "active"
+            }
+          ],
+          model: [
+            {
+              role: "合并后发给模型（避免连发两条用户话报错）",
+              src: "笔记1 + 第7句",
+              text: "第一段：【系统框定】手动压缩交接笔记 + 三张便签\n第二段：现在给单飞锁补齐并发超时的单元测试",
+              kind: "merged"
+            }
+          ],
+          noteLeft: "<strong>界面上还是分开两条：</strong> 一条是「已手动压缩」分隔卡片，下面一条是你刚发的新消息气泡。",
+          noteRight: "<strong>顺手避开一个坑：</strong> 交接笔记在模型协议里借用了「用户」身份，连着你的新消息就是连续两条「用户发言」，DeepSeek 等模型会报错拒收——发出去前自动拼成一条，问题彻底消失。"
+        },
+        chained: {
+          ledger: [
+            Object.assign({}, BASE[0], { state: "dimmed" }),
+            Object.assign({}, BASE[1], { state: "dimmed" }),
+            Object.assign({}, BASE[2], { state: "dimmed" }),
+            Object.assign({}, BASE[3], { state: "dimmed" }),
+            Object.assign({}, BASE[4], { state: "dimmed" }),
+            Object.assign({}, BASE[5], { state: "dimmed" }),
+            { seq: 7, id: "笔记1", role: "交接笔记（旧，已过期）", text: "早期第一版笔记，留在记录里给你看", state: "cp dimmed" },
+            { seq: 8, id: "第7句", role: "你问", text: "补齐并发超时单元测试", state: "dimmed" },
+            { seq: 9, id: "第8句", role: "AI 干活", text: "写好了 auth.test.ts，新增 6 个用例", state: "dimmed" },
+            { seq: 10, id: "第9句", role: "你问", text: "再检查下端到端测试过了没", state: "tail" },
+            {
+              seq: 11,
+              id: "笔记2",
+              role: "交接笔记（最新）",
+              text: "【前情摘要】把「笔记1 + 第7~8句」一起揉成了最新笔记（切点更新到第8句）",
+              state: "cp"
+            }
+          ],
+          model: [
+            {
+              role: "只认最新那页笔记",
+              src: "笔记2",
+              text: "【系统框定】最新完整前情提要（单飞锁改造 + 6 条新单测全部总结在内）+ 最新三张便签",
+              kind: "cp"
+            },
+            { role: "你问（保留最近原文）", src: "第9句", text: "再检查下端到端测试过了没", kind: "tail" }
+          ],
+          noteLeft: "<strong>不管压缩十次还是百次：</strong> 每次都只往末尾记新笔记；大管家读取历史时也会直接跳过笔记 2 之前的旧消息，加载超快。",
+          noteRight: "<strong>永远只看最新一页：</strong> 模型只拿「笔记 2 + 第 9 句」，旧笔记自动退居幕后。"
+        }
+      };
+
+      function renderLedger(key) {
+        var d = SCENARIOS[key];
+        document.getElementById("ledgerLeftStats").textContent = "共 " + d.ledger.length + " 条记录";
+        document.getElementById("ledgerRightStats").textContent = "实际发送 " + d.model.length + " 条";
+
+        document.getElementById("ledgerLeftList").innerHTML = d.ledger.map(function (m) {
+          var cls = "msg-card";
+          if (m.state.indexOf("cp") !== -1) cls += " is-cp";
+          if (m.state.indexOf("dimmed") !== -1) cls += " dimmed";
+          if (m.state.indexOf("tail") !== -1) cls += " is-tail";
+          if (m.state === "active") cls += " is-active";
+          return (
+            '<div class="' + cls + '">' +
+              '<div class="msg-top">' +
+                '<span class="msg-role">#' + m.seq + ' · ' + esc(m.role) + '</span>' +
+                '<span class="msg-id">' + esc(m.id) + '</span>' +
+              '</div>' +
+              '<div class="msg-body">' + esc(m.text) + '</div>' +
+            '</div>'
+          );
+        }).join("");
+
+        document.getElementById("ledgerRightList").innerHTML = d.model.map(function (m) {
+          var cls = "msg-card";
+          if (m.kind === "cp") cls += " is-cp";
+          else if (m.kind === "tail") cls += " is-tail";
+          else if (m.kind === "merged") cls += " is-merged";
+          else cls += " is-active";
+          return (
+            '<div class="' + cls + '">' +
+              '<div class="msg-top">' +
+                '<span class="msg-role">' + esc(m.role) + '</span>' +
+                '<span class="msg-id">来自 ' + esc(m.src) + '</span>' +
+              '</div>' +
+              '<div class="msg-body">' + esc(m.text).replace(/\n/g, "<br/>") + '</div>' +
+            '</div>'
+          );
+        }).join("");
+
+        document.getElementById("ledgerNote").innerHTML = "<div>" + d.noteLeft + "</div><div>" + d.noteRight + "</div>";
+      }
+
+      document.getElementById("ledgerScenarioBtns").addEventListener("click", function (e) {
+        var btn = e.target.closest("button[data-scenario]");
+        if (!btn) return;
+        Array.prototype.forEach.call(this.querySelectorAll("button"), function (b) {
+          b.classList.toggle("active", b === btn);
+        });
+        renderLedger(btn.getAttribute("data-scenario"));
+      });
+      renderLedger("before");
+
+      /* ── Module 2: Watermark Simulator ──────────────────────────── */
+      var sim = {
+        contextWindow: 200000,
+        overhead: 12000,
+        reservedOutput: 16000,
+        safetyBuffer: 16000,
+        ratio: 0.80,
+        keepRecent: 16000,
+        historyBody: 14000,
+        cumulativeBug: 26000,
+        consecutiveFailures: 0,
+        breakerTripped: false,
+        nonConvergentBlockedAt: null,
+        stepCount: 1,
+        logs: []
+      };
+
+      function fmtK(n) {
+        if (n >= 1000000) return (n / 1000000).toFixed(2).replace(/\.00$/, "") + "M";
+        return Math.round(n / 1000) + "k";
+      }
+
+      function addSimLog(msg, cls) {
+        sim.logs.unshift({ step: "第" + sim.stepCount + "步", msg: msg, cls: cls || "" });
+        if (sim.logs.length > 18) sim.logs.length = 18;
+      }
+
+      function calcThreshold() {
+        var effective = Math.max(1000, sim.contextWindow - sim.reservedOutput);
+        return Math.min(
+          Math.floor(effective * sim.ratio),
+          Math.max(1000, effective - sim.safetyBuffer)
+        );
+      }
+
+      function performCompact(kindLabel, isOverflow, isFail) {
+        var before = sim.overhead + sim.historyBody;
+        if (isFail) {
+          sim.consecutiveFailures += 1;
+          addSimLog(kindLabel + " 接口报错失败（已连续第 " + sim.consecutiveFailures + "/3 次），什么都没改写。", "log-err");
+          if (sim.consecutiveFailures >= 3) {
+            sim.breakerTripped = true;
+            addSimLog("连续失败 3 次，触发保护熔断！暂停自动整理，防止每步都白白重发烧钱。", "log-err");
+          }
+          return;
+        }
+        sim.consecutiveFailures = 0;
+        var summarySize = 4000;
+        var keptTail = isOverflow
+          ? Math.min(sim.historyBody, Math.floor(sim.keepRecent * 0.25))
+          : Math.min(sim.historyBody, sim.keepRecent);
+        if (!isOverflow && keptTail >= sim.historyBody && sim.historyBody > summarySize) {
+          keptTail = Math.floor(sim.historyBody * 0.35);
+        }
+        var after = sim.overhead + summarySize + keptTail;
+        sim.historyBody = summarySize + keptTail;
+        var threshold = calcThreshold();
+
+        if (after >= threshold) {
+          sim.nonConvergentBlockedAt = after;
+          addSimLog(kindLabel + " 完成，但压完还是 " + fmtK(after) + "（高于整理线 " + fmtK(threshold) + "）。先暂停自动再压，避免原地死循环。", "log-warn");
+        } else {
+          sim.nonConvergentBlockedAt = null;
+          addSimLog(kindLabel + " 成功！实际脑子占用从 " + fmtK(before) + " 降到了 " + fmtK(after) + "（含固定说明书 " + fmtK(sim.overhead) + "）。", "log-ok");
+        }
+      }
+
+      function addDelta(delta, label) {
+        sim.stepCount += 1;
+        sim.historyBody += delta;
+        var activeNow = sim.overhead + sim.historyBody;
+        sim.cumulativeBug += activeNow;
+
+        addSimLog("刚加了「" + label + "」（+" + fmtK(delta) + "）→ 现在脑子里实际装了 " + fmtK(activeNow) + "（旧做法虚报 " + fmtK(sim.cumulativeBug) + "）", "");
+
+        var threshold = calcThreshold();
+        if (sim.breakerTripped) {
+          if (activeNow >= sim.contextWindow) {
+            addSimLog("已经彻底塞爆（" + fmtK(activeNow) + " >= " + fmtK(sim.contextWindow) + "），因为保护开关已停用自动整理，只能报上限错误。", "log-err");
+          }
+          return;
+        }
+        if (sim.nonConvergentBlockedAt !== null && activeNow < sim.nonConvergentBlockedAt + 12000) {
+          addSimLog("刚才压完就不太小，处于冷静期，先不反复折腾整理。", "log-warn");
+          return;
+        }
+        if (activeNow >= threshold) {
+          addSimLog("超过自动整理线（" + fmtK(threshold) + "）！自动写交接笔记中…", "log-warn");
+          performCompact("自动整理", false, false);
+        }
+      }
+
+      function renderSim() {
+        var threshold = calcThreshold();
+        var active = sim.overhead + sim.historyBody;
+        var tail = Math.min(sim.historyBody, sim.keepRecent);
+        var compressible = Math.max(0, sim.historyBody - tail);
+
+        document.getElementById("ratioVal").textContent = Math.round(sim.ratio * 100) + "%";
+        document.getElementById("tailVal").textContent = fmtK(sim.keepRecent);
+        document.getElementById("simOverheadLabel").textContent = fmtK(sim.overhead);
+        document.getElementById("simReserveLabel").textContent = fmtK(sim.reservedOutput + sim.safetyBuffer);
+        document.getElementById("simActiveReadout").textContent = fmtK(active) + " / " + fmtK(sim.contextWindow);
+        document.getElementById("simFormulaReadout").textContent = "自动整理线 = " + fmtK(threshold);
+
+        var pct = function (v) { return Math.max(0, Math.min(100, (v / sim.contextWindow) * 100)); };
+        var over = Math.max(0, active - sim.contextWindow);
+        var visibleCompress = over > 0 ? Math.max(0, compressible - over) : compressible;
+
+        document.getElementById("segOverhead").style.width = pct(sim.overhead) + "%";
+        document.getElementById("segOverhead").textContent = pct(sim.overhead) > 5 ? fmtK(sim.overhead) : "";
+        document.getElementById("segCompress").style.width = pct(visibleCompress) + "%";
+        document.getElementById("segCompress").textContent = pct(visibleCompress) > 6 ? fmtK(visibleCompress) : "";
+        document.getElementById("segTail").style.width = pct(tail) + "%";
+        document.getElementById("segTail").textContent = pct(tail) > 5 ? fmtK(tail) : "";
+        document.getElementById("segOverflow").style.width = pct(over) + "%";
+        document.getElementById("segOverflow").textContent = pct(over) > 5 ? "爆了" : "";
+        var reservePct = over > 0 ? 0 : Math.min(pct(sim.reservedOutput), Math.max(0, 100 - pct(active)));
+        document.getElementById("segReserve").style.width = reservePct + "%";
+        document.getElementById("segReserve").textContent = reservePct > 6 ? "留空" : "";
+
+        var markerLeft = Math.max(4, Math.min(96, pct(threshold)));
+        document.getElementById("thresholdLine").style.left = markerLeft + "%";
+        document.getElementById("thresholdTag").textContent = "整理线 " + fmtK(threshold);
+
+        var badge = document.getElementById("simStateBadge");
+        if (sim.breakerTripped) {
+          badge.className = "badge crimson";
+          badge.textContent = "连败 3 次已停手";
+        } else if (active >= sim.contextWindow) {
+          badge.className = "badge crimson";
+          badge.textContent = "已经塞爆";
+        } else if (sim.nonConvergentBlockedAt !== null) {
+          badge.className = "badge amber";
+          badge.textContent = "压不动·冷静期";
+        } else if (active >= threshold * 0.85) {
+          badge.className = "badge amber";
+          badge.textContent = "快到整理线了";
+        } else {
+          badge.className = "badge teal";
+          badge.textContent = "空间充足";
+        }
+
+        document.getElementById("simCumulativeVal").textContent = fmtK(sim.cumulativeBug);
+        document.getElementById("simStepVal").textContent = fmtK(active);
+
+        document.getElementById("simLog").innerHTML = sim.logs.map(function (l) {
+          return '<div class="log-line"><span class="log-t">[' + esc(l.step) + ']</span><span class="' + l.cls + '">' + esc(l.msg) + '</span></div>';
+        }).join("");
+      }
+
+      document.getElementById("windowPresetBtns").addEventListener("click", function (e) {
+        var btn = e.target.closest("button[data-win]");
+        if (!btn) return;
+        Array.prototype.forEach.call(this.querySelectorAll("button"), function (b) {
+          b.classList.toggle("active", b === btn);
+        });
+        sim.contextWindow = Number(btn.getAttribute("data-win"));
+        sim.safetyBuffer = sim.contextWindow >= 500000 ? 32000 : 16000;
+        addSimLog("换用 " + fmtK(sim.contextWindow) + " 脑容量的模型，新整理线为 " + fmtK(calcThreshold()) + "。", "");
+        renderSim();
+      });
+
+      document.getElementById("ratioSlider").addEventListener("input", function () {
+        sim.ratio = Number(this.value) / 100;
+        renderSim();
+      });
+
+      document.getElementById("tailSlider").addEventListener("input", function () {
+        sim.keepRecent = Number(this.value) * 1000;
+        renderSim();
+      });
+
+      document.getElementById("actSmall").addEventListener("click", function () { addDelta(6000, "普通对话"); renderSim(); });
+      document.getElementById("actRead").addEventListener("click", function () { addDelta(48000, "读了一个大文件"); renderSim(); });
+      document.getElementById("actBash").addEventListener("click", function () { addDelta(22000, "跑命令吐了一堆日志"); renderSim(); });
+      document.getElementById("actManual").addEventListener("click", function () {
+        sim.stepCount += 1;
+        performCompact("手动 /compact", false, false);
+        renderSim();
+      });
+      document.getElementById("actReactive").addEventListener("click", function () {
+        sim.stepCount += 1;
+        sim.historyBody += 36000;
+        sim.cumulativeBug += sim.overhead + sim.historyBody;
+        addSimLog("估算少算了！模型服务商突然报错「太长装不下」，程序立刻撤回这半步、当场紧急压缩！", "log-err");
+        performCompact("当场应急自救", true, false);
+        renderSim();
+      });
+      document.getElementById("actFail").addEventListener("click", function () {
+        sim.stepCount += 1;
+        performCompact("自动整理", false, true);
+        renderSim();
+      });
+      document.getElementById("actReset").addEventListener("click", function () {
+        sim.historyBody = 14000;
+        sim.cumulativeBug = 26000;
+        sim.consecutiveFailures = 0;
+        sim.breakerTripped = false;
+        sim.nonConvergentBlockedAt = null;
+        sim.stepCount = 1;
+        sim.logs = [];
+        addSimLog("已重置：点上面的按钮模拟 AI 一步步读文件、干活，看何时自动整理。", "");
+        renderSim();
+      });
+
+      addSimLog("已就绪：试试连点两次「AI 读了个大文件」，看看「旧虚报」和「新真实水位」差多少！", "");
+      renderSim();
+
+      /* ── Module 3: Plain Stepper ────────────────────────────────── */
+      var FLOWS = {
+        normal: [
+          {
+            node: "node-prep", cls: "is-current", tag: "正常步 · 第 1 步",
+            title: "1. 先收好你刚才中途插的话",
+            desc: "AI 每走下一步之前，先看看你有没有点「停止」、服务器有没有要「搬家」，再把你刚插进来的消息放进聊天记录末尾。",
+            tip: "这么做的好处：你刚插的指示一定会算在接下来检查脑容量的范围内。"
+          },
+          {
+            node: "node-check", cls: "is-ok", tag: "空间够用",
+            title: "2. 看一眼脑容量：还没到 80%，直接放行",
+            desc: "没超标就啥都不改！前面聊过的所有内容原封不动，一个标点都不改。",
+            tip: "省钱秘密：只要前面内容一个字不动，大模型就能直接复用缓存，算得快、价格只有原来的几分之一。"
+          },
+          {
+            node: "node-call", cls: "is-current", tag: "发给模型",
+            title: "3. 取最新精简视角发给模型干活",
+            desc: "如果有过历史交接笔记，只取「最新笔记 + 后面几句」发给模型。如果因为估计偏差突然被模型拒收（太长），就当场把刚才半步撤回，做一次紧急全压再重跑这一步。",
+            tip: "也就是说，平时的自动整理是「主动预防」，意外撞墙时的应急自救是「最后保险」。"
+          },
+          {
+            node: "node-done", cls: "is-ok", tag: "落盘收好",
+            title: "4. 记下这一步真实占了多少空间",
+            desc: "模型跑完回来会告诉我们「刚才脑子里真实装了多少字」，记下来留给下一步精确算账，然后把这一步结果追加进账本。",
+            tip: "下一轮再进来，不需要重新猜，直接从这个真实数字接着加。"
+          }
+        ],
+        auto: [
+          {
+            node: "node-prep", cls: "is-current", tag: "自动整理 · 准备",
+            title: "1. 先把你刚插进来的话放进账本",
+            desc: "这样等会儿选「哪些近期原文要留着」的时候，你刚发的话一定会被留下来，不会被揉进糊涂的早期摘要里。",
+            tip: "用户最新的指令永远最安全。"
+          },
+          {
+            node: "node-check", cls: "is-warn", tag: "踩中 80% 线",
+            title: "2. 哎呀，脑容量到 80% 了！先通知界面",
+            desc: "程序先给你的网页发一条临时提示「正在整理上下文…」，让转圈不会干等；同时账本本身暂时一个字没动。",
+            tip: "万一这一步失败或者你点停止，账本保持原样，毫不留痕。"
+          },
+          {
+            node: "node-fork", cls: "is-warn", tag: "吃满旧缓存总结",
+            title: "3. 用一模一样的前缀，让同一个模型写交接笔记",
+            desc: "我们把当前对话原封不动复制一份，只在最末尾加一句「请按 6 个固定栏目总结一下，重点写明试过但放弃的坑，不准调工具」。",
+            tip: "小细节大省钱：连之前传给模型的「工具说明书」都要原样保留（只设置禁用调用），这样这最后一次总结也能命中模型缓存，省一大笔钱！"
+          },
+          {
+            node: "node-note", cls: "is-ok", tag: "防止失忆",
+            title: "4. 挑出要保留的最近原文 + 贴三张程序便签",
+            desc: "从最后一条消息往前数，按预算（比如 1.6 万字）尽量保留最近几轮对话原文；同时程序自动贴上当前「待办清单」「已读技能」「最近改过的文件」。",
+            tip: "防止「保留最近 5 条」结果最后 2 条正好是超级大文件导致白压缩——按字数预算算最稳。"
+          },
+          {
+            node: "node-save", cls: "is-ok", tag: "写回账本",
+            title: "5. 把交接笔记追加记到账本末尾，继续下一步",
+            desc: "只往后追加，老记录全留着；然后用瘦身后的「笔记 + 尾巴」无缝去调原本该干活的那一步模型！",
+            tip: "如果压完发现体积还是超过整理线（比如固定说明书本身太大），就记个冷静期，防止下步又压死循环。"
+          }
+        ],
+        ptl: [
+          {
+            node: "node-check", cls: "is-warn", tag: "刚读了巨无霸",
+            title: "1. 刚吐出一个 256KB 文件，瞬间冲到 98% 满",
+            desc: "这时候如果原封不动加上「请你总结一下」这段话，总长度反而直接超过 100% 红线，总结请求自己都发不出去！",
+            tip: "如果不处理，会话就会因为「太长了所以连压缩都做不了」而死掉。"
+          },
+          {
+            node: "node-fork", cls: "is-danger", tag: "总结请求被拒",
+            title: "2. 写笔记的请求被模型拒收（提示太长）",
+            desc: "程序抓到这个错误后不慌，进入自动删减重试流程。",
+            tip: "最多会自动重试 3 次。"
+          },
+          {
+            node: "node-fork", cls: "is-warn", tag: "丢最老 1/4 重试",
+            title: "3. 把本来就要被压掉的最老 1/4 消息先裁掉",
+            desc: "反正最开头那些陈年旧日志也是要总结扔掉的，直接从最前面丢掉 1/4，保住最近几句原文和总结要求，再发一次！",
+            tip: "实在不行再丢一次 1/4，几乎总能顺利拿到交接笔记。"
+          },
+          {
+            node: "node-save", cls: "is-ok", tag: "成功救回",
+            title: "4. 成功拿到交接笔记并回到正轨",
+            desc: "写好笔记并贴上程序便签，照常追加到账本，主任务接着往下走。",
+            tip: "参考了 OpenAI Codex 源码里的同款救命招数。"
+          }
+        ],
+        abort: [
+          {
+            node: "node-fork", cls: "is-warn", tag: "正在等摘要",
+            title: "1. AI 正在写交接笔记（通常 10~40 秒）",
+            desc: "这期间可能会发生两件事：要么用户点「停止」不想等了，要么后台发布新版本、服务器要「重启搬家」。",
+            tip: "总结请求一直连着「停止信号」和「搬家信号」。"
+          },
+          {
+            node: "node-save", cls: "is-danger", tag: "立刻掐断",
+            title: "2. 收到信号：立刻掐断请求，一个字不往账本写",
+            desc: "还没写完的交接笔记直接作废扔掉，发给网页一条「整理已停止」的提示。",
+            tip: "绝不会往聊天记录里留下一份残缺不全的半截笔记。"
+          },
+          {
+            node: "node-done", cls: "is-ok", tag: "零损坏收尾",
+            title: "3. 干干净净结束（或交由新服务器重整）",
+            desc: "如果是用户点停止，对话原封不动停在压缩前；如果是服务器搬家，新机器接手后在下一步开始前自己再重新算一次、该压就压。",
+            tip: "再也不会出现后台偷偷压到一半、机器死了数据撕裂的问题。"
+          }
+        ]
+      };
+
+      var curFlow = "normal";
+      var curStep = 0;
+
+      function renderFlow() {
+        var steps = FLOWS[curFlow];
+        if (curStep >= steps.length) curStep = steps.length - 1;
+        if (curStep < 0) curStep = 0;
+        var s = steps[curStep];
+
+        Array.prototype.forEach.call(document.querySelectorAll(".svg-node"), function (g) {
+          g.classList.remove("is-current", "is-warn", "is-danger", "is-ok");
+        });
+        var activeNode = document.getElementById(s.node);
+        if (activeNode) activeNode.classList.add(s.cls);
+
+        document.getElementById("flowStepLabel").textContent = "第 " + (curStep + 1) + " 步 / 共 " + steps.length + " 步";
+        document.getElementById("flowTagLabel").textContent = s.tag;
+        document.getElementById("flowStepTitle").textContent = s.title;
+        document.getElementById("flowStepDesc").textContent = s.desc;
+        document.getElementById("flowStepTip").textContent = s.tip;
+
+        document.getElementById("flowPrev").disabled = curStep === 0;
+        document.getElementById("flowNext").disabled = curStep === steps.length - 1;
+      }
+
+      document.getElementById("flowScenarioBtns").addEventListener("click", function (e) {
+        var btn = e.target.closest("button[data-flow]");
+        if (!btn) return;
+        Array.prototype.forEach.call(this.querySelectorAll("button"), function (b) {
+          b.classList.toggle("active", b === btn);
+        });
+        curFlow = btn.getAttribute("data-flow");
+        curStep = 0;
+        renderFlow();
+      });
+
+      document.getElementById("flowPrev").addEventListener("click", function () { curStep -= 1; renderFlow(); });
+      document.getElementById("flowNext").addEventListener("click", function () { curStep += 1; renderFlow(); });
+      renderFlow();
+
+      /* ── Module 4A: 3 Sticky Notes Toggle ───────────────────────── */
+      var REHYDRATE = {
+        paths: {
+          preview:
+            "【AI 写的 6 段总结里必须包含：试过但走不通的弯路与报错】\n\n" +
+            "—— 下面是程序自动贴的三张硬核便签 ——\n" +
+            "1. 当前待办清单：\n" +
+            "   [已完成] 查明 token 刷新竞态\n" +
+            "   [未完成] 补齐并发超时单测\n" +
+            "2. 本次已读过的技能规范：\n" +
+            "   oauth-patterns、vitest-mocking\n" +
+            "3. 最近改过 / 读过的文件路径：\n" +
+            "   /src/auth/refresh.ts、/src/middleware/auth.ts\n" +
+            "   （提示：真修改前，记得先读一眼最新内容）",
+          explain:
+            "<strong>默认选「只贴文件路径」：</strong>不消耗多余网络去云沙盒里再读文件，速度最快！这三张便签直接由程序从会话内部状态摘出来，100% 准确，不会像大模型写总结那样记混文件名或漏掉待办步骤。",
+          bannerClass: "readstate-banner",
+          bannerText: "小细节：runko 有条安全规则——改文件之前必须先读过它，免得 AI 盲改覆盖。只贴路径时，AI 要动手改旧文件会先读一遍最新内容再改，稳稳当当。"
+        },
+        content: {
+          preview:
+            "【AI 写的 6 段总结（含走不通的坑）】\n\n" +
+            "—— 下面是程序自动贴的三张便签（附带最新代码正文）——\n" +
+            "1. 当前待办清单：[已完成] 查明竞态 / [未完成] 补单测\n" +
+            "2. 已读技能：oauth-patterns、vitest-mocking\n" +
+            "3. 最近 5 个文件的最新代码（总预算 16k 字以内）：\n" +
+            "   [文件 /src/auth/refresh.ts 最新代码]:\n" +
+            "   export async function singleFlightRefresh() { ... }",
+          explain:
+            "<strong>进阶开关「直接把代码也贴进去」：</strong>学自 Claude Code 的绝招。程序在压缩完那一刻顺便把最近 5 个文件的最新代码读出来贴在便签里，模型压完后一睁眼就能直接继续写，不用再花 2~3 轮重新读文件。",
+          bannerClass: "readstate-banner synced",
+          bannerText: "特别配合：程序把文件最新代码贴进去的同时，会自动给 AI 登记好「这几个文件刚才已经读过最新版本了」。所以 AI 接下来直接就能改代码，不会被安全规则拦下来！"
+        }
+      };
+
+      function renderRehydrate(mode) {
+        var r = REHYDRATE[mode];
+        document.getElementById("rehydratePreview").textContent = r.preview;
+        document.getElementById("rehydrateExplain").innerHTML = r.explain;
+        var b = document.getElementById("readStateBanner");
+        b.className = r.bannerClass;
+        b.textContent = r.bannerText;
+      }
+
+      document.getElementById("rehydrateModeBtns").addEventListener("click", function (e) {
+        var btn = e.target.closest("button[data-rehydrate]");
+        if (!btn) return;
+        Array.prototype.forEach.call(this.querySelectorAll("button"), function (b) {
+          b.classList.toggle("active", b === btn);
+        });
+        renderRehydrate(btn.getAttribute("data-rehydrate"));
+      });
+      renderRehydrate("paths");
+
+      /* ── Module 4B: 5 Forbidden / Guarded Moments ───────────────── */
+      var GUARDS = {
+        suspended: {
+          title: "1. AI 正在等你点「允许 / 拒绝」或等你回答问题",
+          badge: '<span class="badge crimson">绝对禁止压缩</span>',
+          auto: "正在等你的那一刻根本不会调模型，所以不会触发；等你点完「允许」、工具跑出结果、进入下一步之前，才会正常检查要不要压缩。",
+          manual: "直接拒绝（网页返回 409），提示「有待你确认的操作，请先处理后再整理」。",
+          why: "模型服务商有一条铁律：账本最后一条如果是一个「刚发出、还没拿到结果的确认/提问」，后面绝不能紧跟其他消息！如果这时候往末尾硬塞一页交接笔记，那个等待卡片会被埋在历史中间，以后每次提问大模型都会直接报错 400，整个对话永久废掉。"
+        },
+        handedOver: {
+          title: "2. 服务器正在重启搬家（交接给另一台机器中）",
+          badge: '<span class="badge crimson">禁止手动 · 等新机器接</span>',
+          auto: "如果刚好压到一半遇到服务器下线搬家：立刻掐断摘要请求，不往账本写半截笔记；等新机器接手继续跑的第一步再重新看水位决定压不压。",
+          manual: "如果上一轮正好交出去还没接上，手动触发先拒掉（409），等新机器接上跑完这一轮再压。",
+          why: "新机器靠「账本最后一条是不是交接中标记」来认领工作。在后面插一条笔记会把标记盖住，导致新机器找不到要接着干的活。"
+        },
+        running: {
+          title: "3. AI 这一轮正在忙着干活（你突然手动打 /compact）",
+          badge: '<span class="badge amber">先排队或稍等 · 不可插队乱写</span>',
+          auto: "正在干活的这一轮，会在每两步之间的安全空隙自己决定要不要自动整理。",
+          manual: "如果此刻有轮正在跑，手动 /compact 直接提示「AI 正在回复中，请等这一轮结束再整理」（409）。",
+          why: "同一个对话同一时刻只能有一个人往账本里写东西。一边干活一边整理，会把账本顺序写乱。"
+        },
+        steer: {
+          title: "4. AI 干活期间，你中途插了一句话",
+          badge: '<span class="badge teal">强制保留原文，绝不被压没</span>',
+          auto: "每步检查时，先把你刚插的话放进账本，再选切点——算法保证刚插进来的这句话 100% 留在「最近原文」区，绝不会被概括掉。",
+          manual: "手动整理只在空闲时发生，不涉及进行中的插话。",
+          why: "试想你刚发了一句「停一下，改成用方案 B」，结果刚好触发自动压缩把你这句话糊弄过去，那 AI 岂不是瞎跑了。"
+        },
+        cloudflare: {
+          title: "5. 跑在 Cloudflare 上（没人连着就会休眠）",
+          badge: '<span class="badge cobalt">完全安全 · 没有后台幽灵任务</span>',
+          auto: "自动压缩全在主任务流程里同步等着完成，不留任何后台异步小尾巴。",
+          manual: "手动整理在请求返回之前全部写进对象自带的数据库里。",
+          why: "Cloudflare 会把没有请求挂着的后台定时器直接杀掉。我们把 2026-07 旧案里「轮结束后后台异步偷偷压」改掉之后，Cloudflare 也能稳稳运行。"
+        }
+      };
+
+      function renderGuard(key) {
+        var g = GUARDS[key];
+        document.getElementById("guardDetail").innerHTML =
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
+            '<strong style="font-size:15.5px;">' + esc(g.title) + '</strong>' + g.badge +
+          '</div>' +
+          '<div class="guard-kv">' +
+            '<div class="kv-box"><div class="kv-label">自动压缩怎么处理？</div><div class="kv-val">' + esc(g.auto) + '</div></div>' +
+            '<div class="kv-box"><div class="kv-label">手动点 /compact 会怎样？</div><div class="kv-val">' + esc(g.manual) + '</div></div>' +
+          '</div>' +
+          '<div style="border-top:1px dashed var(--rule);padding-top:10px;font-size:13.5px;color:var(--ink-muted);line-height:1.6;">' +
+            '<strong style="color:var(--ink);">为什么要守这条规矩：</strong>' + esc(g.why) +
+          '</div>';
+      }
+
+      document.getElementById("guardList").addEventListener("click", function (e) {
+        var btn = e.target.closest("button[data-guard]");
+        if (!btn) return;
+        Array.prototype.forEach.call(this.querySelectorAll("button"), function (b) {
+          b.classList.toggle("active", b === btn);
+        });
+        renderGuard(btn.getAttribute("data-guard"));
+      });
+      renderGuard("suspended");
+
+      /* ── Module 5: Benchmark & Legacy Tabs ──────────────────────── */
+      var BENCH_TABS = {
+        peers:
+          '<div class="peer-grid">' +
+            '<div class="peer-card">' +
+              '<div class="peer-head">Claude Code（最稳老练）</div>' +
+              '<div class="peer-body">' +
+                '<div class="peer-pick"><strong>我们学了：</strong>① 单步中间也能自动压；② 撞到 413 太长报错时的当场自救；③ 连续失败 3 次自动熔断停手；④ 总结完贴回最近 5 个文件的最新内容与待办计划。</div>' +
+                '<div class="peer-skip"><strong>没照搬：</strong>它靠 Anthropic 自家隐藏接口原地删缓存块；runko 要支持各家大模型，所以暖缓存期间绝不动旧消息。</div>' +
+              '</div>' +
+            '</div>' +
+            '<div class="peer-card">' +
+              '<div class="peer-head">OpenAI Codex CLI（最重算账）</div>' +
+              '<div class="peer-body">' +
+                '<div class="peer-pick"><strong>我们学了：</strong>① 按字数预算留最近尾巴（防止最近两条正好是大文件架空压缩）；② 总结本身太长发不出去时，丢掉最老 1/4 消息重试；③ 给 OpenAI 服务端压缩留好扩展接口。</div>' +
+                '<div class="peer-skip"><strong>没照搬：</strong>它有一种「70% 水位时后台提前偷偷压」的做法，会跟多副本抢锁、Cloudflare 休眠冲突，先不做。</div>' +
+              '</div>' +
+            '</div>' +
+            '<div class="peer-card">' +
+              '<div class="peer-head">Antigravity agy（最重体验）</div>' +
+              '<div class="peer-body">' +
+                '<div class="peer-pick"><strong>我们学了：</strong>① 笔记里专门记下「试过但走不通的弯路」；② 压完算体积时把固定说明书算进去；③ /compact 既能压完就停，也能带任务直接继续；④ 随时点停止零污染。</div>' +
+                '<div class="peer-skip"><strong>没照搬：</strong>本地单机 CLI 把历史存文件里还能直接回滚整棵对话树；我们先把服务端单账本和分隔卡片体验做透。</div>' +
+              '</div>' +
+            '</div>' +
+          '</div>',
+        legacy:
+          '<table class="data-table">' +
+            '<thead><tr><th style="width:20%">改了哪件事</th><th style="width:38%">今年 7 月的旧想法</th><th style="width:42%">现在 12 月的新方案（为什么更好）</th></tr></thead>' +
+            '<tbody>' +
+              '<tr><td><strong>1. 写在哪里</strong></td><td>写在网页后端应用里，核心引擎不管这事</td><td>放进 <strong>核心引擎 + 会话管家</strong>：这样单用 SDK、Node 集群、Cloudflare 版全都能用上，而且单轮跑几十步时半路就能压缩。</td></tr>' +
+              '<tr><td><strong>2. 什么时候压</strong></td><td>一轮完全结束之后，在后台偷偷发起</td><td><strong>每一步之间同步压 + 撞墙时当场自救</strong>：再也不用担心后台任务跑一半时服务器锁被放掉了，或者被 Cloudflare 直接杀掉。</td></tr>' +
+              '<tr><td><strong>3. 怎么存数据库</strong></td><td>要给数据库表加新字段、加新类型</td><td><strong>一张表都不用改</strong>：笔记就是一条普通消息（只是带了个隐藏标签），所有五套数据库实现一行代码不用改。</td></tr>' +
+              '<tr><td><strong>4. 怎么算还剩多少</strong></td><td>直接读上一轮统计里的「总输入字数」</td><td>发现大坑：那个总字数把一轮多步全加在一起会虚高！改成<strong>只看最近一步的实际占用 + 刚加的消息</strong>。</td></tr>' +
+              '<tr><td><strong>5. 防失忆与保命</strong></td><td>只靠提示词让 AI 自己总结</td><td>加上<strong>程序贴三张便签</strong>（计划/技能/文件）、<strong>太长丢老 1/4 重试</strong>、<strong>连败 3 次熔断</strong>、<strong>挂起态绝不误插</strong>。</td></tr>' +
+            '</tbody>' +
+          '</table>',
+        v2:
+          '<table class="data-table">' +
+            '<thead><tr><th style="width:24%">后续进阶玩法</th><th style="width:44%">大白话解释它是干嘛的</th><th style="width:32%">为什么不在第一批就上？</th></tr></thead>' +
+            '<tbody>' +
+              '<tr><td><strong>1. 缓存过期后清旧日志</strong></td><td>如果一条对话隔了 5 分钟以上没动，模型缓存早自然失效了，下次再发时顺手把很久以前的大段文件输出删掉，不用急着全篇总结。</td><td>等真实上线有了缓存命中统计再来微调，省得搞错时反倒打碎暖缓存多花钱。</td></tr>' +
+              '<tr><td><strong>2. 超大输出先存文件</strong></td><td>跑命令吐出几十万字日志时，别全塞进对话，直接存在沙盒临时文件里，只把路径和前几行给 AI。</td><td>和压缩是两回事，改动内置工具习惯需要单独评估。</td></tr>' +
+              '<tr><td><strong>3. 接模型厂商原生压缩</strong></td><td>直接调 OpenAI 或 Anthropic 官方自带的加密压缩接口，不用自己发总结指令。</td><td>这次已经把可扩展的槽位预留好了，以后随时能像换插件一样接进去。</td></tr>' +
+              '<tr><td><strong>4. 提前后台偷跑预压</strong></td><td>在 70% 的时候后台提前先压好前半截，到 80% 时直接拼上，用户完全感觉不到十几秒的等待。</td><td>需要复杂的多副本协同，通用性不如当前方案稳妥，留待以后优化体验时再加。</td></tr>' +
+            '</tbody>' +
+          '</table>'
+      };
+
+      function renderBench(tab) {
+        document.getElementById("benchTabBody").innerHTML = BENCH_TABS[tab];
+      }
+
+      document.getElementById("benchTabBtns").addEventListener("click", function (e) {
+        var btn = e.target.closest("button[data-tab]");
+        if (!btn) return;
+        Array.prototype.forEach.call(this.querySelectorAll("button"), function (b) {
+          b.classList.toggle("active", b === btn);
+        });
+        renderBench(btn.getAttribute("data-tab"));
+      });
+      renderBench("peers");
+    })();
+  </script>
+</body>
+</html>
