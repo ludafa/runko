@@ -114,11 +114,10 @@ export function BranchHeader({
 
       {model === 'demo' && (
         <TooltipProvider>
-          <Tooltip>
+          <Tooltip toggleable>
             <TooltipTrigger
-              render={
-                <span className="border-border text-muted-foreground shrink-0 cursor-default rounded-sm border px-1.5 py-0.5 text-[0.625rem] leading-4" />
-              }
+              type="button"
+              className="border-border text-muted-foreground focus-visible:ring-ring/50 shrink-0 cursor-default rounded-sm border bg-transparent px-1.5 py-0.5 text-[0.625rem] leading-4 outline-none focus-visible:ring-2"
             >
               演示模型
             </TooltipTrigger>
@@ -138,11 +137,10 @@ export function BranchHeader({
                 什么，光给全名还是看不出——得先说清「这是 git 分支」，再给全名。 */}
             {/* Provider 就近包一层——项目里没有全局的，ai-elements/message.tsx 也是这么用的 */}
             <TooltipProvider>
-              <Tooltip>
+              <Tooltip toggleable>
                 <TooltipTrigger
-                  render={
-                    <span className="hidden cursor-default font-mono text-[0.6875rem] sm:inline" />
-                  }
+                  type="button"
+                  className="focus-visible:ring-ring/50 hidden cursor-default rounded-sm bg-transparent font-mono text-[0.6875rem] outline-none focus-visible:ring-2 sm:inline"
                 >
                   {abbreviateBranchName(conversation.branchName)}
                 </TooltipTrigger>

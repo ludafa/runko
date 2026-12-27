@@ -1,7 +1,7 @@
 /**
  * 聊天页外壳：可收起的会话侧栏 + 占满剩余宽度的会话区。
  *
- * 布局用 shadcn `Sidebar`（`SidebarProvider` / `Sidebar` / `SidebarInset`）替掉
+ * 布局用 `Sidebar`（`SidebarProvider` / `Sidebar` / `SidebarInset`）替掉
  * 原来的 `grid md:grid-cols-[220px_minmax(0,1fr)]`——原来的栅格宽度写死、不能
  * 收起，而聊天页是个工作台：读长代码块、宽表格、文件 diff 时想把左边那 220px
  * 让出来。收起状态由组件自己持久化到 cookie（`sidebar_state`），刷新后保持；
@@ -148,7 +148,7 @@ export function ChatLayout({
 
   return (
     <SidebarProvider
-      // shadcn 的 Sidebar 默认假设自己是**整页**布局：wrapper 撑 `min-h-svh`、
+      // Sidebar 默认假设自己是**整页**布局：wrapper 撑 `min-h-svh`、
       // 侧栏本体是 `fixed inset-y-0 h-svh`。但这里它装在 AppLayout 的 main 里、
       // 上面还有一条 header，照搬会让侧栏顶到视口顶端、被 header 盖掉标题和
       // 「新会话」。所以把它就地化：wrapper 改 `relative` 提供定位上下文 +

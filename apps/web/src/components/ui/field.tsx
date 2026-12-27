@@ -1,15 +1,26 @@
+import {
+  Field as FieldPrimitive,
+  FieldDescription as FieldDescriptionPrimitive,
+  FieldError as FieldErrorPrimitive,
+  FieldGroup as FieldGroupPrimitive,
+  FieldLabel as FieldLabelPrimitive,
+  FieldLegend as FieldLegendPrimitive,
+  FieldSet as FieldSetPrimitive,
+} from '@ui-sdk/react/field';
 import { cva, type VariantProps } from 'class-variance-authority';
+import * as React from 'react';
 import { useMemo } from 'react';
 
-import { Label } from '@/components/ui/label';
 import { Separator } from '@/components/ui/separator';
-import { cn } from '@/lib/utils';
+import { cn, cnPart } from '@/lib/utils';
 
-function FieldSet({ className, ...props }: React.ComponentProps<'fieldset'>) {
+function FieldSet({
+  className,
+  ...props
+}: React.ComponentProps<typeof FieldSetPrimitive>) {
   return (
-    <fieldset
-      data-slot="field-set"
-      className={cn(
+    <FieldSetPrimitive
+      className={cnPart(
         'flex flex-col gap-6 has-[>[data-slot=checkbox-group]]:gap-3 has-[>[data-slot=radio-group]]:gap-3',
         className,
       )}
@@ -22,12 +33,13 @@ function FieldLegend({
   className,
   variant = 'legend',
   ...props
-}: React.ComponentProps<'legend'> & { variant?: 'legend' | 'label' }) {
+}: React.ComponentProps<typeof FieldLegendPrimitive> & {
+  variant?: 'legend' | 'label';
+}) {
   return (
-    <legend
-      data-slot="field-legend"
+    <FieldLegendPrimitive
       data-variant={variant}
-      className={cn(
+      className={cnPart(
         'mb-3 font-medium data-[variant=label]:text-sm data-[variant=legend]:text-base',
         className,
       )}
@@ -36,11 +48,13 @@ function FieldLegend({
   );
 }
 
-function FieldGroup({ className, ...props }: React.ComponentProps<'div'>) {
+function FieldGroup({
+  className,
+  ...props
+}: React.ComponentProps<typeof FieldGroupPrimitive>) {
   return (
-    <div
-      data-slot="field-group"
-      className={cn(
+    <FieldGroupPrimitive
+      className={cnPart(
         'group/field-group @container/field-group flex w-full flex-col gap-7 data-[slot=checkbox-group]:gap-3 *:data-[slot=field-group]:gap-4',
         className,
       )}
@@ -50,7 +64,7 @@ function FieldGroup({ className, ...props }: React.ComponentProps<'div'>) {
 }
 
 const fieldVariants = cva(
-  'group/field flex w-full gap-3 data-[invalid=true]:text-destructive',
+  'group/field flex w-full gap-3 data-invalid:text-destructive',
   {
     variants: {
       orientation: {
@@ -71,13 +85,12 @@ function Field({
   className,
   orientation = 'vertical',
   ...props
-}: React.ComponentProps<'div'> & VariantProps<typeof fieldVariants>) {
+}: React.ComponentProps<typeof FieldPrimitive> &
+  VariantProps<typeof fieldVariants>) {
   return (
-    <div
-      role="group"
-      data-slot="field"
+    <FieldPrimitive
       data-orientation={orientation}
-      className={cn(fieldVariants({ orientation }), className)}
+      className={cnPart(fieldVariants({ orientation }), className)}
       {...props}
     />
   );
@@ -99,13 +112,11 @@ function FieldContent({ className, ...props }: React.ComponentProps<'div'>) {
 function FieldLabel({
   className,
   ...props
-}: React.ComponentProps<typeof Label>) {
+}: React.ComponentProps<typeof FieldLabelPrimitive>) {
   return (
-    <Label
-      data-slot="field-label"
-      className={cn(
-        'group/field-label peer/field-label has-data-checked:border-primary/30 has-data-checked:bg-primary/5 dark:has-data-checked:border-primary/20 dark:has-data-checked:bg-primary/10 flex w-fit gap-2 leading-snug group-data-[disabled=true]/field:opacity-50 has-[>[data-slot=field]]:rounded-md has-[>[data-slot=field]]:border *:data-[slot=field]:p-3',
-        'has-[>[data-slot=field]]:w-full has-[>[data-slot=field]]:flex-col',
+    <FieldLabelPrimitive
+      className={cnPart(
+        'group/field-label peer/field-label has-data-checked:border-primary/30 has-data-checked:bg-primary/5 dark:has-data-checked:border-primary/20 dark:has-data-checked:bg-primary/10 flex w-fit items-center gap-2 text-sm leading-snug font-medium select-none group-data-disabled/field:pointer-events-none group-data-disabled/field:opacity-50 peer-disabled:cursor-not-allowed peer-disabled:opacity-50 has-[>[data-slot=field]]:w-full has-[>[data-slot=field]]:flex-col has-[>[data-slot=field]]:rounded-md has-[>[data-slot=field]]:border *:data-[slot=field]:p-3',
         className,
       )}
       {...props}
@@ -118,7 +129,7 @@ function FieldTitle({ className, ...props }: React.ComponentProps<'div'>) {
     <div
       data-slot="field-label"
       className={cn(
-        'flex w-fit items-center gap-2 text-sm font-medium group-data-[disabled=true]/field:opacity-50',
+        'flex w-fit items-center gap-2 text-sm font-medium group-data-disabled/field:opacity-50',
         className,
       )}
       {...props}
@@ -126,14 +137,14 @@ function FieldTitle({ className, ...props }: React.ComponentProps<'div'>) {
   );
 }
 
-function FieldDescription({ className, ...props }: React.ComponentProps<'p'>) {
+function FieldDescription({
+  className,
+  ...props
+}: React.ComponentProps<typeof FieldDescriptionPrimitive>) {
   return (
-    <p
-      data-slot="field-description"
-      className={cn(
+    <FieldDescriptionPrimitive
+      className={cnPart(
         'text-muted-foreground text-left text-sm leading-normal font-normal group-has-data-horizontal/field:text-balance [[data-variant=legend]+&]:-mt-1.5',
-        'last:mt-0 nth-last-2:-mt-1',
-        '[&>a:hover]:text-primary [&>a]:underline [&>a]:underline-offset-4',
         className,
       )}
       {...props}
@@ -175,8 +186,9 @@ function FieldError({
   className,
   children,
   errors,
+  match,
   ...props
-}: React.ComponentProps<'div'> & {
+}: React.ComponentProps<typeof FieldErrorPrimitive> & {
   errors?: Array<{ message?: string } | undefined>;
 }) {
   const content = useMemo(() => {
@@ -192,8 +204,8 @@ function FieldError({
       ...new Map(errors.map((error) => [error?.message, error])).values(),
     ];
 
-    if (uniqueErrors?.length == 1) {
-      return uniqueErrors[0]?.message;
+    if (uniqueErrors.length === 1) {
+      return uniqueErrors[0]?.message ?? null;
     }
 
     return (
@@ -206,19 +218,30 @@ function FieldError({
     );
   }, [children, errors]);
 
-  if (!content) {
+  if (errors !== undefined && !children && !content) {
     return null;
   }
 
+  const baseClass = 'text-destructive text-sm font-normal';
+
+  if (content !== null) {
+    return (
+      <FieldErrorPrimitive
+        match={match ?? (typeof content === 'function' ? undefined : true)}
+        className={cnPart(baseClass, className)}
+        {...props}
+      >
+        {content}
+      </FieldErrorPrimitive>
+    );
+  }
+
   return (
-    <div
-      role="alert"
-      data-slot="field-error"
-      className={cn('text-destructive text-sm font-normal', className)}
+    <FieldErrorPrimitive
+      match={match}
+      className={cnPart(baseClass, className)}
       {...props}
-    >
-      {content}
-    </div>
+    />
   );
 }
 

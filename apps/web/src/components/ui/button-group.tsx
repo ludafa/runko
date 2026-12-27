@@ -1,9 +1,12 @@
-import { mergeProps } from '@base-ui/react/merge-props';
-import { useRender } from '@base-ui/react/use-render';
+import {
+  mergeProps,
+  type PartProps,
+  renderElement,
+} from '@ui-sdk/react/primitive';
 import { cva, type VariantProps } from 'class-variance-authority';
 
 import { Separator } from '@/components/ui/separator';
-import { cn } from '@/lib/utils';
+import { cn, cnPart } from '@/lib/utils';
 
 const buttonGroupVariants = cva(
   "flex w-fit items-stretch *:focus-visible:relative *:focus-visible:z-10 has-[>[data-slot=button-group]]:gap-2 has-[select[aria-hidden=true]:last-child]:[&>[data-slot=select-trigger]:last-of-type]:rounded-r-md [&>[data-slot=select-trigger]:not([class*='w-'])]:w-fit [&>input]:flex-1",
@@ -38,16 +41,13 @@ function ButtonGroup({
   );
 }
 
-function ButtonGroupText({
-  className,
-  render,
-  ...props
-}: useRender.ComponentProps<'div'>) {
-  return useRender({
-    defaultTagName: 'div',
-    props: mergeProps<'div'>(
+function ButtonGroupText({ className, render, ...props }: PartProps<'div'>) {
+  return renderElement(
+    'div',
+    mergeProps(
       {
-        className: cn(
+        'data-slot': 'button-group-text',
+        className: cnPart(
           "flex items-center gap-2 rounded-md border bg-muted px-2.5 text-sm font-medium shadow-xs [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4",
           className,
         ),
@@ -55,10 +55,7 @@ function ButtonGroupText({
       props,
     ),
     render,
-    state: {
-      slot: 'button-group-text',
-    },
-  });
+  );
 }
 
 function ButtonGroupSeparator({

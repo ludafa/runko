@@ -97,7 +97,7 @@ export const ToolHeader = ({
       </span>
       {getStatusBadge(state)}
     </div>
-    <ChevronDownIcon className="text-muted-foreground size-4 transition-transform group-data-[panel-open]:rotate-180" />
+    <ChevronDownIcon className="text-muted-foreground size-4 transition-transform group-data-open:rotate-180" />
   </CollapsibleTrigger>
 );
 

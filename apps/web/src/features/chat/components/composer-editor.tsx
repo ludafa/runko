@@ -309,7 +309,7 @@ export function ComposerEditor({
   // 这个 div 直接参与 `InputGroup` 的 flex 布局；而 `InputGroup` 一旦带上 block-end
   // 的工具条就变成 `flex-col` + `items-center`——纵向 flex 下 `items-center` 会把子项
   // 宽度收缩到 fit-content，空编辑器的 fit-content 约等于 0，输入框就成了一条点不着、
-  // 聚不了焦的缝。原来的 textarea 不出这个问题，是因为 shadcn 的 `Textarea` 基础类
+  // 聚不了焦的缝。原来的 textarea 不出这个问题，是因为 `Textarea` 基础类
   // 自带 `w-full`（`InputGroupTextarea` 只补了 `flex-1`）。
   //
   // jsdom 测不出这个：它没有布局引擎，宽度恒为 0，`user.type` 照样把事件派发到元素上，

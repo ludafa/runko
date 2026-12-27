@@ -162,8 +162,7 @@ describe('ConsolePage — 状态到按钮的映射', () => {
     await screen.findByRole('dialog');
     await user.click(screen.getByRole('button', { name: '取消' }));
 
-    // base-ui 关闭有退场动画，`role="dialog"` 那个节点不会立刻从 DOM 消失
-    // （先进 `data-closed`/`data-ending-style`），得等它真的被卸载。
+    // 关闭有退场动画，`role="dialog"` 节点先进入退场状态，等它真正卸载。
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });

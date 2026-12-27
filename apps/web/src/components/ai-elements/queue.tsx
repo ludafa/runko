@@ -215,7 +215,9 @@ export const QueueSection = ({
 );
 
 // QueueSectionTrigger - section header/trigger
-export type QueueSectionTriggerProps = ComponentProps<'button'>;
+export type QueueSectionTriggerProps = ComponentProps<
+  typeof CollapsibleTrigger
+>;
 
 export const QueueSectionTrigger = ({
   children,
@@ -248,7 +250,7 @@ export const QueueSectionLabel = ({
   ...props
 }: QueueSectionLabelProps) => (
   <span className={cn('flex items-center gap-2', className)} {...props}>
-    <ChevronDownIcon className="size-4 -rotate-90 transition-transform group-data-[panel-open]:rotate-0" />
+    <ChevronDownIcon className="size-4 -rotate-90 transition-transform group-data-open:rotate-0" />
     {icon}
     <span>
       {count} {label}

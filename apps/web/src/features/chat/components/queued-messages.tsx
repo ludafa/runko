@@ -53,26 +53,24 @@ export function QueuedMessages({
   return (
     <Queue className="mb-2" aria-label="待发送的消息">
       <QueueSection defaultOpen>
-        <QueueSectionTrigger>
-          <QueueSectionLabel
-            count={messages.length}
-            label="条待发"
-            icon={<ClockIcon className="size-3.5" aria-hidden="true" />}
-          />
+        <div className="bg-muted/40 hover:bg-muted flex items-center gap-1 rounded-md pr-1.5 transition-colors">
+          <QueueSectionTrigger className="min-w-0 flex-1 bg-transparent hover:bg-transparent">
+            <QueueSectionLabel
+              count={messages.length}
+              label="条待发"
+              icon={<ClockIcon className="size-3.5" aria-hidden="true" />}
+            />
+          </QueueSectionTrigger>
           <Button
             type="button"
             variant="ghost"
             size="xs"
-            className="text-muted-foreground hover:text-foreground -my-1 mr-1"
-            onClick={(e) => {
-              // 这枚钮嵌在折叠触发器里，点它不该顺带把分区收起来。
-              e.stopPropagation();
-              onClear();
-            }}
+            className="text-muted-foreground hover:text-foreground shrink-0"
+            onClick={onClear}
           >
             清空
           </Button>
-        </QueueSectionTrigger>
+        </div>
         <QueueSectionContent>
           <QueueList>
             {messages.map((message) => (

@@ -260,7 +260,7 @@ export function ConversationDetailsDialog({
         </DialogHeader>
 
         <Tabs defaultValue="detail">
-          <TabsList>
+          <TabsList aria-label="会话详情视图">
             <TabsTrigger value="detail">详情</TabsTrigger>
             <TabsTrigger value="stats">统计</TabsTrigger>
           </TabsList>

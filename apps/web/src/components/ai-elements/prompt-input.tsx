@@ -1280,9 +1280,7 @@ export const PromptInputSelectValue = ({
 
 export type PromptInputHoverCardProps = ComponentProps<typeof HoverCard>;
 
-// 官方版本在这里透传 radix HoverCard 的 openDelay/closeDelay。本项目的
-// HoverCard 是 base-ui 的 PreviewCard，延迟不是同名 props，而这个组件只服务于
-// 附件预览（本应用不用附件），所以直接透传、不再定制延迟。
+// 附件预览的 HoverCard 直接透传参数。
 export const PromptInputHoverCard = (props: PromptInputHoverCardProps) => (
   <HoverCard {...props} />
 );

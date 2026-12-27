@@ -1,17 +1,24 @@
 'use client';
 
-import { PreviewCard as PreviewCardPrimitive } from '@base-ui/react/preview-card';
+import {
+  HoverCard as HoverCardPrimitive,
+  HoverCardContent as HoverCardContentPrimitive,
+  HoverCardTrigger as HoverCardTriggerPrimitive,
+} from '@ui-sdk/react/hover-card';
+import * as React from 'react';
 
-import { cn } from '@/lib/utils';
+import { cnPart } from '@/lib/utils';
 
-function HoverCard({ ...props }: PreviewCardPrimitive.Root.Props) {
-  return <PreviewCardPrimitive.Root data-slot="hover-card" {...props} />;
+function HoverCard({
+  ...props
+}: React.ComponentProps<typeof HoverCardPrimitive>) {
+  return <HoverCardPrimitive {...props} />;
 }
 
-function HoverCardTrigger({ ...props }: PreviewCardPrimitive.Trigger.Props) {
-  return (
-    <PreviewCardPrimitive.Trigger data-slot="hover-card-trigger" {...props} />
-  );
+function HoverCardTrigger({
+  ...props
+}: React.ComponentProps<typeof HoverCardTriggerPrimitive>) {
+  return <HoverCardTriggerPrimitive {...props} />;
 }
 
 function HoverCardContent({
@@ -21,30 +28,19 @@ function HoverCardContent({
   align = 'center',
   alignOffset = 4,
   ...props
-}: PreviewCardPrimitive.Popup.Props &
-  Pick<
-    PreviewCardPrimitive.Positioner.Props,
-    'align' | 'alignOffset' | 'side' | 'sideOffset'
-  >) {
+}: React.ComponentProps<typeof HoverCardContentPrimitive>) {
   return (
-    <PreviewCardPrimitive.Portal data-slot="hover-card-portal">
-      <PreviewCardPrimitive.Positioner
-        align={align}
-        alignOffset={alignOffset}
-        side={side}
-        sideOffset={sideOffset}
-        className="isolate z-50"
-      >
-        <PreviewCardPrimitive.Popup
-          data-slot="hover-card-content"
-          className={cn(
-            'bg-popover text-popover-foreground ring-foreground/10 data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 z-50 w-64 origin-(--transform-origin) rounded-lg p-4 text-sm shadow-md ring-1 outline-hidden duration-100',
-            className,
-          )}
-          {...props}
-        />
-      </PreviewCardPrimitive.Positioner>
-    </PreviewCardPrimitive.Portal>
+    <HoverCardContentPrimitive
+      align={align}
+      alignOffset={alignOffset}
+      side={side}
+      sideOffset={sideOffset}
+      className={cnPart(
+        'bg-popover text-popover-foreground ring-foreground/10 z-50 m-0 w-64 origin-(--transform-origin) rounded-lg border-0 p-4 text-sm shadow-md ring-1 outline-hidden transition-[opacity,transform] duration-100 data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0',
+        className,
+      )}
+      {...props}
+    />
   );
 }
 

@@ -74,7 +74,7 @@ export const TaskTrigger = ({
       <div className="text-muted-foreground hover:text-foreground flex w-full cursor-pointer items-center gap-2 text-sm transition-colors">
         {icon ?? <SearchIcon className="size-4" />}
         <p className="text-sm">{title}</p>
-        <ChevronDownIcon className="size-4 transition-transform group-data-[panel-open]:rotate-180" />
+        <ChevronDownIcon className="size-4 transition-transform group-data-open:rotate-180" />
       </div>
     )}
   </CollapsibleTrigger>

@@ -257,7 +257,7 @@ export function GithubRepoPicker({ value, onChange }: GithubRepoPickerProps) {
       return (
         <div className="flex flex-col items-start gap-1.5">
           <Select
-            // 收起时触发器上显示什么靠这张表：不给的话 base-ui 直接显示原始值（`installationId:repoId`）。
+            // 收起时触发器上显示什么靠这张表：不给的话 Select 直接显示原始值（`installationId:repoId`）。
             items={state.repos.map((repo) => ({
               value: repoKey(repo),
               label: repo.fullName,

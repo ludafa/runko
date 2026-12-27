@@ -385,12 +385,12 @@ export function MessageAttachment({
       : <>
           <Tooltip>
             <TooltipTrigger
-              render={
-                <div className="bg-muted text-muted-foreground flex size-full shrink-0 items-center justify-center rounded-lg">
-                  <PaperclipIcon className="size-4" />
-                </div>
-              }
-            />
+              type="button"
+              aria-label={attachmentLabel}
+              className="bg-muted text-muted-foreground flex size-full shrink-0 items-center justify-center rounded-lg"
+            >
+              <PaperclipIcon className="size-4" aria-hidden="true" />
+            </TooltipTrigger>
             <TooltipContent>
               <p>{attachmentLabel}</p>
             </TooltipContent>

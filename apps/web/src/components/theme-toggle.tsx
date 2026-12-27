@@ -1,6 +1,8 @@
 import { Icon } from '@iconify/react';
 import { useState } from 'react';
 
+import { Button } from '@/components/ui/button';
+
 type Theme = 'light' | 'dark';
 
 function readInitialTheme(): Theme {
@@ -25,18 +27,20 @@ export function ThemeToggle() {
   }
 
   return (
-    <button
+    <Button
       type="button"
+      variant="ghost"
+      size="icon-sm"
       onClick={toggle}
       aria-label={
         theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'
       }
-      className="text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground inline-flex size-8 items-center justify-center rounded-md transition-colors"
+      className="text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground rounded-md"
     >
       <Icon
         icon={theme === 'dark' ? 'solar:sun-2-linear' : 'solar:moon-linear'}
         className="size-4"
       />
-    </button>
+    </Button>
   );
 }

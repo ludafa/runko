@@ -446,9 +446,7 @@ describe('GithubRepoPicker — 刷新的去重竞态', () => {
       repo({ repoId: 100, fullName: 'acme/one-renamed' }),
     ]);
 
-    // 断言走「打开下拉框看选项文字」这条路，不看触发器闭合状态下的文本——base-ui
-    // 的 `SelectValue` 在 jsdom 里闭合时只回退显示裸的 value 字符串（这里是
-    // `"1:100"`），要展开过一次列表才拿得到 `SelectItem` 渲染的 `fullName`。
+    // 打开下拉框校验列表里显示的是最新 fullName。
     const user = userEvent.setup();
     await waitFor(() => {
       expect(screen.getByRole('combobox')).toBeInTheDocument();

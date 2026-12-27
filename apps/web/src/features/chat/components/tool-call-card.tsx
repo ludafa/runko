@@ -256,7 +256,7 @@ export function ToolCallCard({
           />
         )}
         <ChevronDownIcon
-          className="text-muted-foreground size-3.5 shrink-0 transition-transform group-data-[panel-open]:rotate-180"
+          className="text-muted-foreground size-3.5 shrink-0 transition-transform group-data-open:rotate-180"
           aria-hidden="true"
         />
       </CollapsibleTrigger>

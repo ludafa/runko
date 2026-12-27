@@ -84,7 +84,6 @@ describe('BranchHeader', () => {
 
     await user.hover(screen.getByText('runko/chat-8430…5fb1'));
 
-    // base-ui 的 tooltip popup 不带 `role="tooltip"`，按内容找
     const tip = await screen.findByText('这个会话的 git 分支');
     expect(tip.closest('[data-slot="tooltip-content"]')).toHaveTextContent(
       LONG_BRANCH,
