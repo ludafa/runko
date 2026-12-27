@@ -7,7 +7,10 @@ import type { AgentRuntime, DecisionStore } from '@runko/agent';
 import type { SessionTelemetry } from '@runko/core';
 import type { GithubApp } from '@runko-chat/shared/agent/github-app';
 import { createLocalProvider } from '@runko-chat/shared/agent/local-sandbox';
-import { hasRealModel, resolveModel } from '@runko-chat/shared/agent/model';
+import {
+  resolveModel,
+  resolveModelProvider,
+} from '@runko-chat/shared/agent/model';
 import type {
   SandboxManager,
   SandboxProviderId,
@@ -254,7 +257,7 @@ export function createChatApp(deps: ChatRouteDeps) {
     capabilities: () => ({
       providers: (deps.availableProviders ?? availableProviders)(),
       defaultProvider: resolveDefaultProvider(),
-      model: hasRealModel() ? ('deepseek' as const) : ('demo' as const),
+      model: resolveModelProvider(),
       clusterConsole: true,
     }),
     sandboxIdleTimeoutMs: resolveIdleTimeoutMs(),

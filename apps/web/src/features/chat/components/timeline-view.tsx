@@ -49,6 +49,20 @@ function AwaitingFirstEventMessage() {
 }
 
 /**
+ * 一轮进行中等待模型吐出下一段可见内容的通用占位（首字前、或工具执行完等下一步）。
+ * 模型真正开始流式输出 `reasoning` / `text` / 工具调用后会被立刻顶替。
+ */
+function WaitingForModelMessage() {
+  return (
+    <Message from="assistant" data-testid="waiting-for-model">
+      <MessageContent>
+        <Shimmer duration={1}>思考中…</Shimmer>
+      </MessageContent>
+    </Message>
+  );
+}
+
+/**
  * 还没落账本的用户消息（乐观回显）。两种成色：
  *
  * - **起新一轮**：几乎立刻被真实消息顶替，画得和正常用户消息一样即可。
@@ -77,6 +91,8 @@ export function TimelineView({
   turnInProgress = true,
   waitingCallIds = EMPTY_CALL_ID_SET,
   awaitingFirstEvent = false,
+  waitingForModel = false,
+  compacting = false,
   onSubmitApproval = noopDecision,
   onSubmitAnswer = noopDecision,
   conversationId,
@@ -93,6 +109,10 @@ export function TimelineView({
   waitingCallIds?: ReadonlySet<string>;
   /** 消息已发出、这一轮的第一帧还没到（`useChatMessages` 的同名字段）——为真时在时间线末尾摆一个 AI 侧的等待占位，见 `AwaitingFirstEventMessage`。缺省 `false`。 */
   awaitingFirstEvent?: boolean;
+  /** 一轮进行中正在等待模型产出下一段可见内容——为真时在时间线末尾摆紧凑「思考中…」占位。缺省 `false`。 */
+  waitingForModel?: boolean;
+  /** 当前会话是否正在执行上下文压缩。 */
+  compacting?: boolean;
   onSubmitApproval?: (
     callId: string,
     behavior: 'allow' | 'allow-session' | 'deny',
@@ -148,6 +168,15 @@ export function TimelineView({
             title="这条分支还没有指令"
             description="描述你想让 agent 做什么，它会在这条分支上动手。"
           />
+          {compacting && (
+            <div
+              role="status"
+              data-testid="compaction-status"
+              className="text-muted-foreground flex items-center gap-2 py-2 text-xs"
+            >
+              <Shimmer duration={1}>正在压缩上下文…</Shimmer>
+            </div>
+          )}
         </ConversationContent>
       </Conversation>
     );
@@ -181,6 +210,18 @@ export function TimelineView({
         {/* 恒在最末：用户那条消息已经上屏了，这一格是 AI 侧的「收到了，正在准备」。
             第一帧一到（`awaitingFirstEvent` 翻假），它就被真的内容顶替。 */}
         {awaitingFirstEvent && <AwaitingFirstEventMessage />}
+        {waitingForModel && !awaitingFirstEvent && !compacting && (
+          <WaitingForModelMessage />
+        )}
+        {compacting && (
+          <div
+            role="status"
+            data-testid="compaction-status"
+            className="text-muted-foreground flex items-center gap-2 py-2 text-xs"
+          >
+            <Shimmer duration={1}>正在压缩上下文…</Shimmer>
+          </div>
+        )}
       </ConversationContent>
       <ConversationScrollButton />
     </Conversation>

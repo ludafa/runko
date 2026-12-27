@@ -231,7 +231,10 @@ export class MessageLedger {
       this.landedMessageIds.add(frame.message.id);
       this.landedAtGeneration.set(frame.message.id, this.pipeGeneration);
       this.upsert(frame.message);
-      if (frame.message.role === 'user') {
+      if (
+        frame.message.role === 'user' &&
+        frame.message.metadata?.compaction === undefined
+      ) {
         this.onUserMessage?.();
       }
       return;

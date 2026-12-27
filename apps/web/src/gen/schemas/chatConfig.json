@@ -12,7 +12,10 @@
       "type": "string",
       "enum": ["vercel", "e2b", "local", "cloudflare"]
     },
-    "model": { "type": "string", "enum": ["deepseek", "demo"] },
+    "model": {
+      "type": "string",
+      "enum": ["deepseek", "openai-compatible", "demo"]
+    },
     "clusterConsole": { "type": "boolean" }
   },
   "required": ["providers", "defaultProvider", "model", "clusterConsole"],

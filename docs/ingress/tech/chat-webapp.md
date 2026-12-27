@@ -484,6 +484,14 @@ logger 经 `StartTurnParams` 可选注入（默认单例，现有调用方不传
 
 遥测已拆为独立功能文档（2026-07-17）：完整技术方案（存储/ER 图/有效期/时序图/接口/取舍）见 **[tech/telemetry](./telemetry.md)**，产品行为与数据清单见 [features/telemetry](../features/telemetry.md)。与本页相关的落位一句话版：core loop 每次 `streamText` 恒注入 `functionId="<runko 会话 id>#<turn>"` 关联键并补发工具执行事件，server 经 `ChatRouteDeps.telemetry`（写）/`telemetryStore`（读）装配 SQLite 集成（`src/telemetry.ts`，独立 `telemetry.db`），读侧端点 `GET .../turns/{turn}/telemetry` 供 `TurnStatsButton`（完成轮末尾的「统计」按钮，点开「本轮统计」弹窗）的明细按需拉取——**弹窗概览值仍来自账本 metadata（产品数据），遥测只做增强**，关闭遥测产品功能零损失。
 
+## 12. [上下文压缩（compaction）](../../terms.md)接入
+
+chat 应用复用 `@runko/core` 与 `@runko/agent` 的压缩能力，**持久化零改表**（检查点作为携带 `metadata.compaction` 的标准 `RunkoUIMessage` 追加写入现有账本）：
+
+- **共用路由与模型装配**（`apps/chat-shared`）：`POST /api/chat/conversations/:id/compact` 加入 `HOLDER_STATE_PATHS` 随 `holderGate` 转发给持有者；`CompactAck` 在 HTTP wire 上将 `continued` 收敛为布尔值（`true` 表示续跑轮已起轮）；`resolveModelContextWindow(env)` 读取正整数 `RUNKO_CONTEXT_WINDOW`（缺省 `128_000`），`turn-assembly.ts` 通过 `TurnPreparation.compaction` 逐轮透传，并在 `mergeHooks` 中转发 `onCompactionStarted` / `onCompactionCompleted` / `onCompactionFailed`；`demo-model.ts` 识别压缩 Fork 提示词返回确定性六段摘要，并按提示词体积估算 `inputTokens`。
+- **Cloudflare 版**（`apps/cloudflare-server`）：`ConversationObject.compact()` 透传 `#runtime.compact()` 并触发 `#scheduleSync()`，`ConversationObjectRpc` 同步暴露 `compact`。
+- **前端**（`apps/web`）：`useChatMessages` 拦截 `/compact`（压完即停）与 `/compact <指令>`（`instructions` 与 `continueWith` 同传），消费瞬态 `data-compaction-status` 帧驱动 `TimelineView` 的 `正在压缩上下文…` 提示；`MessageLedger` 对携带 `metadata.compaction` 的检查点消息跳过 `onUserMessage`（避免误弹乐观用户回显）；`MessageEntry` 优先渲染基于 `@/components/ui/collapsible` 的 `CompactionCard`（默认折叠展示触发方式、摘要条数、token 变化与耗时，展开查看可选压缩指令与完整摘要）。
+
 ---
 
 ## 附录 A：历史设计（P13-5 之前的 wire 事件模型，保留作动机记录）

@@ -6,7 +6,7 @@ import {
   createGithubApp,
   isGithubAppConfigured,
 } from '@runko-chat/shared/agent/github-app';
-import { hasRealModel } from '@runko-chat/shared/agent/model';
+import { resolveModelProvider } from '@runko-chat/shared/agent/model';
 import { resolveIdleTimeoutMs } from '@runko-chat/shared/agent/sandbox-manager';
 import type { ConversationProvider } from '@runko-chat/shared/db/schema';
 import type { Logger } from '@runko-chat/shared/logger';
@@ -47,7 +47,7 @@ export function capabilitiesOf(env: Env): ChatConfigDto {
   return {
     providers,
     defaultProvider,
-    model: hasRealModel(text) ? 'deepseek' : 'demo',
+    model: resolveModelProvider(text),
     clusterConsole: false,
   };
 }

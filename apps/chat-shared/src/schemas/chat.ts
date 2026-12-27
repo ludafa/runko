@@ -312,6 +312,32 @@ export const AbortTurnAckSchema = z
 
 export type AbortTurnAck = z.infer<typeof AbortTurnAckSchema>;
 
+export const PostCompactInputSchema = z
+  .object({
+    /** 可选的手动压缩引导指令，会注入摘要提示词并存入检查点 metadata。 */
+    instructions: z.string().optional(),
+    /** 可选的压缩后续跑文本；提供时在同一归属下紧接着发起新一轮。 */
+    continueWith: z.string().optional(),
+  })
+  .openapi('PostCompactInput');
+
+export type PostCompactInput = z.infer<typeof PostCompactInputSchema>;
+
+export const CompactAckSchema = z
+  .object({
+    ok: z.literal(true),
+    status: z.enum(['compacted', 'skipped']),
+    reason: z.string().optional(),
+    tokensBefore: z.number().nonnegative().optional(),
+    tokensAfter: z.number().nonnegative().optional(),
+    summarizedMessageCount: z.number().int().nonnegative().optional(),
+    durationMs: z.number().nonnegative().optional(),
+    continued: z.boolean().optional(),
+  })
+  .openapi('CompactAck');
+
+export type CompactAck = z.infer<typeof CompactAckSchema>;
+
 export const ConversationParamsSchema = z.object({
   id: z
     .string()
@@ -419,7 +445,7 @@ export const ChatConfigSchema = z
     providers: z.array(conversationProviderSchema),
     defaultProvider: conversationProviderSchema,
     /** `demo` = 没配模型 key，用的是[演示模型](../../../../docs/terms.md)。 */
-    model: z.enum(['deepseek', 'demo']),
+    model: z.enum(['deepseek', 'openai-compatible', 'demo']),
     /**
      * 有没有[集群控制台](../../../../docs/terms.md)。Node 版有；Cloudflare 版没有「节点」这回事，
      * 前端据此藏起入口。

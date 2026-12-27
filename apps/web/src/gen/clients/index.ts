@@ -15,6 +15,7 @@ export { getApiPushConfig } from './getApiPushConfig.ts';
 export { postApiChatConversations } from './postApiChatConversations.ts';
 export { postApiChatConversationsIdAbort } from './postApiChatConversationsIdAbort.ts';
 export { postApiChatConversationsIdApprovalsCallid } from './postApiChatConversationsIdApprovalsCallid.ts';
+export { postApiChatConversationsIdCompact } from './postApiChatConversationsIdCompact.ts';
 export { postApiChatConversationsIdMessages } from './postApiChatConversationsIdMessages.ts';
 export { postApiChatConversationsIdPresence } from './postApiChatConversationsIdPresence.ts';
 export { postApiChatConversationsIdQuestionsCallid } from './postApiChatConversationsIdQuestionsCallid.ts';

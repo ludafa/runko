@@ -268,6 +268,65 @@ describe('登录之后', () => {
     }
     expect(await listed(stranger, id)).toBeUndefined();
   });
+
+  it('手动压缩（DO）：空会话跳过、压完即续保留历史与检查点、他人 404', async () => {
+    const owner = await signUp('compact-owner');
+    const stranger = await signUp('compact-stranger');
+    const id = await createConversation(owner, 'compact');
+
+    const forbidden = await api(`/api/chat/conversations/${id}/compact`, {
+      method: 'POST',
+      cookie: stranger,
+      body: JSON.stringify({}),
+    });
+    expect(forbidden.status).toBe(404);
+
+    const skipped = await api(`/api/chat/conversations/${id}/compact`, {
+      method: 'POST',
+      cookie: owner,
+      body: JSON.stringify({}),
+    });
+    expect(skipped.status).toBe(200);
+    expect(await json(skipped)).toEqual({
+      ok: true,
+      status: 'skipped',
+      reason: 'nothing_to_compact',
+    });
+
+    expect(await send(owner, id, 'remember oauth token issue')).toBe('started');
+    await waitIdle(owner, id);
+
+    const compacted = await api(`/api/chat/conversations/${id}/compact`, {
+      method: 'POST',
+      cookie: owner,
+      body: JSON.stringify({
+        instructions: 'keep oauth details',
+        continueWith: 'summarize next steps',
+      }),
+    });
+    expect(compacted.status).toBe(200);
+    const ack = await json<{
+      ok: boolean;
+      status: string;
+      continued?: boolean;
+    }>(compacted);
+    expect(ack.ok).toBe(true);
+    expect(ack.status).toBe('compacted');
+    expect(ack.continued).toBe(true);
+
+    await waitIdle(owner, id);
+    const messages = await replay(owner, id);
+    expect(messages.map((message) => message.role)).toEqual([
+      'user',
+      'assistant',
+      'user',
+      'user',
+      'assistant',
+    ]);
+    expect(textOf(messages[0])).toBe('remember oauth token issue');
+    expect(textOf(messages[2])).toContain('keep oauth details');
+    expect(textOf(messages[3])).toBe('summarize next steps');
+  });
 });
 
 describe('WebSocket 通道', () => {

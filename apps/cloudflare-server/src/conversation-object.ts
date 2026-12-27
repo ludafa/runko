@@ -10,10 +10,12 @@
  * 重启后没人调用也知道该回写哪一行列表状态。
  */
 import type {
+  CompactOutcome,
   ConversationActivity,
   DecisionRecord,
   EnqueueResult,
   QueuedInput,
+  RuntimeCompactOptions,
   SubmittedDecision,
   TurnInput,
 } from '@runko/agent';
@@ -271,6 +273,16 @@ export class ConversationObject extends DurableObject<Env> {
     );
     this.#scheduleSync(conversationId);
     return resolved;
+  }
+
+  async compact(
+    conversationId: string,
+    opts?: RuntimeCompactOptions,
+  ): Promise<CompactOutcome> {
+    this.#remember(conversationId);
+    const outcome = await this.#runtime.compact(conversationId, opts);
+    this.#scheduleSync(conversationId);
+    return outcome;
   }
 
   // ---- 会话后端的其余几样 ----

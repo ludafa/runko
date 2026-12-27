@@ -1,0 +1,8 @@
+{
+  "type": "object",
+  "properties": {
+    "instructions": { "type": "string" },
+    "continueWith": { "type": "string" }
+  },
+  "x-readme-ref-name": "PostCompactInput"
+}

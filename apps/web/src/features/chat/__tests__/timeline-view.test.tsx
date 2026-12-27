@@ -131,6 +131,38 @@ describe('TimelineView — message part rendering', () => {
     ).not.toBeInTheDocument();
   });
 
+  it('waitingForModel 为真且未在准备/压缩时展示通用「思考中…」占位', () => {
+    render(
+      <TimelineView
+        messages={[
+          { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'hi' }] },
+        ]}
+        waitingForModel
+      />,
+    );
+
+    expect(screen.getByTestId('waiting-for-model')).toBeInTheDocument();
+    expect(screen.getByText('思考中…')).toBeInTheDocument();
+    expect(
+      screen.queryByTestId('awaiting-first-event'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('waitingForModel 与 compacting 同时为真时优先显示「正在压缩上下文…」', () => {
+    render(
+      <TimelineView
+        messages={[
+          { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'hi' }] },
+        ]}
+        waitingForModel
+        compacting
+      />,
+    );
+
+    expect(screen.getByTestId('compaction-status')).toBeInTheDocument();
+    expect(screen.queryByTestId('waiting-for-model')).not.toBeInTheDocument();
+  });
+
   it('a gated tool call in approval-requested state renders ApprovalCard, not ToolCallCard', () => {
     const messages: RunkoUIMessage[] = [
       {

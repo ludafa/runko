@@ -1,9 +1,11 @@
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi';
 import type {
+  CompactOutcome,
   ConversationActivity,
   EnqueueResult,
   Frame,
   QueuedInput,
+  RuntimeCompactOptions,
   SubmittedDecision,
   TurnInput,
 } from '@runko/agent';
@@ -47,6 +49,7 @@ import {
   ChatConfigSchema,
   ChatQueueParamsSchema,
   chatReplayFrameSchema,
+  CompactAckSchema,
   ConversationMessagesListSchema,
   ConversationParamsSchema,
   ConversationReplayQuerySchema,
@@ -55,6 +58,7 @@ import {
   PostAnswerInputSchema,
   PostApprovalInputSchema,
   PostChatMessageInputSchema,
+  PostCompactInputSchema,
   PresenceInputSchema,
   queueFrameSchema,
   StartTurnAckSchema,
@@ -109,6 +113,10 @@ export interface ConversationRuntime {
     answer: string,
     opts?: { decidedBy?: string },
   ): Promise<boolean>;
+  compact(
+    conversationId: string,
+    opts?: RuntimeCompactOptions,
+  ): Promise<CompactOutcome>;
 }
 
 /**
@@ -339,6 +347,7 @@ function generateBranchName(conversationId: string): string {
 export const HOLDER_STATE_PATHS = [
   '/api/chat/conversations/:id/messages',
   '/api/chat/conversations/:id/abort',
+  '/api/chat/conversations/:id/compact',
   '/api/chat/conversations/:id/queue',
   '/api/chat/conversations/:id/queue/:messageId',
   '/api/chat/conversations/:id/approvals/:callId',
@@ -883,6 +892,117 @@ export function createChatRoutes(deps: ChatRouteDeps) {
       return c.json({ error: 'no turn in progress' }, 409);
     }
     return c.json({ ok: true as const, queue: [] }, 200);
+  });
+
+  // ---- POST /api/chat/conversations/{id}/compact (docs/logic/engine/tech/compaction.md §7.2) ----
+
+  const compactConversationRoute = createRoute({
+    method: 'post',
+    path: '/api/chat/conversations/{id}/compact',
+    tags: ['Chat'],
+    summary:
+      '手动压缩会话上下文：生成检查点并追加进账本（零改表）。提供 continueWith 时在同一归属下紧接着续跑下一轮',
+    request: {
+      params: ConversationParamsSchema,
+      body: {
+        content: {
+          'application/json': { schema: PostCompactInputSchema },
+        },
+        required: false,
+      },
+    },
+    responses: {
+      200: {
+        content: { 'application/json': { schema: CompactAckSchema } },
+        description: 'Compacted or skipped (`nothing_to_compact`)',
+      },
+      401: {
+        content: { 'application/json': { schema: ErrorSchema } },
+        description: 'Unauthorized',
+      },
+      404: {
+        content: { 'application/json': { schema: ErrorSchema } },
+        description: 'Not found',
+      },
+      409: {
+        content: { 'application/json': { schema: ErrorSchema } },
+        description:
+          'Rejected because the conversation is busy, awaiting human input, or unfinished (handed-over)',
+      },
+      500: {
+        content: { 'application/json': { schema: ErrorSchema } },
+        description: 'Compaction failed (ledger left untouched)',
+      },
+      503: {
+        content: { 'application/json': { schema: ErrorSchema } },
+        description:
+          'Node is shutting down or conversation is held by another node; retry later',
+      },
+    },
+  });
+  app.openapi(compactConversationRoute, async (c) => {
+    const userId = c.get('userId');
+    const { id } = c.req.valid('param');
+    const body = c.req.valid('json') ?? {};
+
+    const row = await getConversation(deps.db, id, userId);
+    if (row === undefined) {
+      return c.json({ error: 'Not found' }, 404);
+    }
+
+    const instructions = body.instructions?.trim();
+    const continueText = body.continueWith?.trim();
+    const outcome = await runtime.compact(id, {
+      ...(instructions !== undefined && instructions.length > 0 ?
+        { instructions }
+      : {}),
+      ...(continueText !== undefined && continueText.length > 0 ?
+        { continueWith: { text: continueText, userId } }
+      : {}),
+    });
+
+    if (outcome.status === 'compacted') {
+      await touchSandbox('compact', id);
+      return c.json(
+        {
+          ok: true as const,
+          status: 'compacted' as const,
+          tokensBefore: outcome.tokensBefore,
+          tokensAfter: outcome.tokensAfter,
+          summarizedMessageCount: outcome.summarizedMessageCount,
+          durationMs: outcome.durationMs,
+          ...(outcome.continued?.mode === 'started' ? { continued: true } : {}),
+        },
+        200,
+      );
+    }
+    if (outcome.status === 'skipped') {
+      return c.json(
+        {
+          ok: true as const,
+          status: 'skipped' as const,
+          reason: outcome.reason,
+        },
+        200,
+      );
+    }
+    if (outcome.status === 'rejected') {
+      if (outcome.reason === 'shutting_down') {
+        c.header('retry-after', '1');
+        return c.json({ error: '服务正在重启，请稍后重试' }, 503);
+      }
+      if (outcome.reason === 'held_by_other') {
+        c.header('retry-after', '1');
+        return c.json({ error: '会话正由其他节点持有，请稍后重试' }, 503);
+      }
+      const message =
+        outcome.reason === 'busy' ? '当前会话正在运行中，请稍后再试'
+        : outcome.reason === 'awaiting_human' ?
+          '当前会话有待处理的审批或提问，请先处理后再压缩'
+        : '当前会话尚未收尾，请稍后再试';
+      return c.json({ error: message }, 409);
+    }
+    return c.json({ error: outcome.message }, 500);
   });
 
   // ---- DELETE /api/chat/conversations/{id}/queue/{messageId} (docs/logic/orchestration/tech/steer-and-queue.md §4.2) ----

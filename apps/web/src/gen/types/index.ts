@@ -16,6 +16,11 @@ export type {
   ChatReconnectFrameReconnectEnumKey,
 } from './ChatReconnectFrame.ts';
 export type { ChatTurnStateFrame } from './ChatTurnStateFrame.ts';
+export type {
+  CompactAck,
+  CompactAckOkEnumKey,
+  CompactAckStatusEnumKey,
+} from './CompactAck.ts';
 export type { ConsoleConversation } from './ConsoleConversation.ts';
 export type { ConsoleNode, ConsoleNodeStateEnumKey } from './ConsoleNode.ts';
 export type {
@@ -176,6 +181,18 @@ export type {
   PostApiChatConversationsIdApprovalsCallidPathParams,
 } from './PostApiChatConversationsIdApprovalsCallid.ts';
 export type {
+  PostApiChatConversationsIdCompact200,
+  PostApiChatConversationsIdCompact401,
+  PostApiChatConversationsIdCompact404,
+  PostApiChatConversationsIdCompact409,
+  PostApiChatConversationsIdCompact500,
+  PostApiChatConversationsIdCompact503,
+  PostApiChatConversationsIdCompactMutation,
+  PostApiChatConversationsIdCompactMutationRequest,
+  PostApiChatConversationsIdCompactMutationResponse,
+  PostApiChatConversationsIdCompactPathParams,
+} from './PostApiChatConversationsIdCompact.ts';
+export type {
   PostApiChatConversationsIdMessages202,
   PostApiChatConversationsIdMessages401,
   PostApiChatConversationsIdMessages404,
@@ -263,6 +280,7 @@ export type {
   PostChatMessageInput,
   PostChatMessageInputIntentEnumKey,
 } from './PostChatMessageInput.ts';
+export type { PostCompactInput } from './PostCompactInput.ts';
 export type { PresenceInput } from './PresenceInput.ts';
 export type { PushAck, PushAckOkEnumKey } from './PushAck.ts';
 export type { PushConfig } from './PushConfig.ts';
@@ -284,6 +302,8 @@ export { chatConfigDefaultProviderEnum } from './ChatConfig.ts';
 export { chatConfigModelEnum } from './ChatConfig.ts';
 export { chatConfigProvidersEnum } from './ChatConfig.ts';
 export { chatReconnectFrameReconnectEnum } from './ChatReconnectFrame.ts';
+export { compactAckOkEnum } from './CompactAck.ts';
+export { compactAckStatusEnum } from './CompactAck.ts';
 export { consoleNodeStateEnum } from './ConsoleNode.ts';
 export { consoleOfflineAckOkEnum } from './ConsoleOfflineAck.ts';
 export { consoleOnlineAckOkEnum } from './ConsoleOnlineAck.ts';

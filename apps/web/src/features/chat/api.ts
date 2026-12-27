@@ -15,6 +15,8 @@ import {
   type ChatConfig,
   chatConfigSchema,
   type ChatReplayFrame,
+  type CompactAck,
+  compactAckSchema,
   type Conversation,
   conversationListSchema,
   conversationMessagesListSchema,
@@ -307,6 +309,34 @@ export async function postAbortTurn(
     { method: 'POST', signal },
   );
   return abortTurnAckSchema.parse(json).queue;
+}
+
+/**
+ * `POST .../compact`：手动压缩会话上下文，零改表追加检查点；
+ * 携带 `continueWith` 时服务端在同一归属下直接续跑下一轮（`continued: true`）。
+ */
+export async function postCompactConversation(
+  conversationId: string,
+  opts?: { instructions?: string; continueWith?: string },
+  signal?: AbortSignal,
+): Promise<CompactAck> {
+  const body: { instructions?: string; continueWith?: string } = {};
+  if (opts?.instructions !== undefined && opts.instructions.length > 0) {
+    body.instructions = opts.instructions;
+  }
+  if (opts?.continueWith !== undefined && opts.continueWith.length > 0) {
+    body.continueWith = opts.continueWith;
+  }
+  const json = await requestJsonWithRetry(
+    `/api/chat/conversations/${encodeURIComponent(conversationId)}/compact`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+    },
+  );
+  return compactAckSchema.parse(json);
 }
 
 /**

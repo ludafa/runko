@@ -276,6 +276,44 @@ components:
       required:
         - ok
         - queue
+    CompactAck:
+      type: object
+      properties:
+        ok:
+          type: boolean
+          enum:
+            - true
+        status:
+          type: string
+          enum:
+            - compacted
+            - skipped
+        reason:
+          type: string
+        tokensBefore:
+          type: number
+          minimum: 0
+        tokensAfter:
+          type: number
+          minimum: 0
+        summarizedMessageCount:
+          type: integer
+          minimum: 0
+        durationMs:
+          type: number
+          minimum: 0
+        continued:
+          type: boolean
+      required:
+        - ok
+        - status
+    PostCompactInput:
+      type: object
+      properties:
+        instructions:
+          type: string
+        continueWith:
+          type: string
     Activity:
       type: object
       properties:
@@ -311,6 +349,7 @@ components:
           type: string
           enum:
             - deepseek
+            - openai-compatible
             - demo
         clusterConsole:
           type: boolean
@@ -924,6 +963,63 @@ paths:
             covers the narrow race where the turn finished on its own between
             the check and the abort. Nothing is changed in this case, the 待发队列
             included
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /api/chat/conversations/{id}/compact:
+    post:
+      tags:
+        - Chat
+      summary: 手动压缩会话上下文：生成检查点并追加进账本（零改表）。提供 continueWith 时在同一归属下紧接着续跑下一轮
+      parameters:
+        - schema:
+            type: string
+            examples: *a2
+          required: true
+          name: id
+          in: path
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PostCompactInput"
+      responses:
+        "200":
+          description: Compacted or skipped (`nothing_to_compact`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CompactAck"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "409":
+          description: Rejected because the conversation is busy, awaiting human input, or
+            unfinished (handed-over)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "500":
+          description: Compaction failed (ledger left untouched)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "503":
+          description: Node is shutting down or conversation is held by another node;
+            retry later
           content:
             application/json:
               schema:

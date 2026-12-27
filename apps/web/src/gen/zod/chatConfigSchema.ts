@@ -8,6 +8,6 @@ import { z } from 'zod/v4';
 export const chatConfigSchema = z.object({
   providers: z.array(z.enum(['vercel', 'e2b', 'local', 'cloudflare'])),
   defaultProvider: z.enum(['vercel', 'e2b', 'local', 'cloudflare']),
-  model: z.enum(['deepseek', 'demo']),
+  model: z.enum(['deepseek', 'openai-compatible', 'demo']),
   clusterConsole: z.boolean(),
 });

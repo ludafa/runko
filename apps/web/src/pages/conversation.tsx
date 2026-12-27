@@ -171,6 +171,25 @@ function ConversationTimeline({
         </p>
       )}
 
+      {chat.status !== 'error' && chat.error !== undefined && (
+        <p
+          role="alert"
+          className="border-destructive/70 text-destructive border-l-2 py-0.5 pl-3 text-xs leading-snug"
+        >
+          {chat.error}
+        </p>
+      )}
+
+      {chat.compactionNotice !== undefined && (
+        <p
+          role="status"
+          data-testid="compaction-notice"
+          className="text-muted-foreground border-border border-l-2 py-0.5 pl-3 text-xs leading-snug"
+        >
+          {chat.compactionNotice}
+        </p>
+      )}
+
       {/* flex flex-col is load-bearing: TimelineView's StickToBottom sizes
           itself with flex-1, which only constrains its height inside a flex
           parent. A plain block wrapper here let the scroller grow to full
@@ -189,6 +208,8 @@ function ConversationTimeline({
           // 消息发出到这一轮第一帧到达之间（起轮装配，冷启动可达数十秒），AI 侧摆一个
           // 「正在准备…」占位——否则用户只看到自己那条消息孤零零地挂着。
           awaitingFirstEvent={chat.awaitingFirstEvent}
+          waitingForModel={chat.waitingForModel}
+          compacting={chat.compacting}
           onSubmitApproval={chat.submitApproval}
           onSubmitAnswer={chat.submitAnswer}
           conversationId={conversationId}

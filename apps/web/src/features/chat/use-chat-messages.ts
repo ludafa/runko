@@ -49,7 +49,11 @@
  * 的回显按 id 升序（= 发送顺序）排，那是防御性兜底（见它自己的注释），万一闭包过期
  * 之类的竞态真产生了两条也不会乱序。
  */
-import type { RunkoMessageMetadata, RunkoUIMessage } from '@runko/core';
+import type {
+  RunkoChunk,
+  RunkoMessageMetadata,
+  RunkoUIMessage,
+} from '@runko/core';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
@@ -59,6 +63,7 @@ import {
   postAbortTurn,
   postApprovalDecision,
   postChatMessage,
+  postCompactConversation,
   postQuestionAnswer,
   streamConversationTail,
 } from './api';
@@ -66,6 +71,7 @@ import { MessageLedger } from './materialize';
 import type { ChatReplayFrame, QueuedMessage } from './schema';
 import {
   frameSeq,
+  isMessageFrame,
   isQueueFrame,
   isReconnectFrame,
   isTurnStateFrame,
@@ -89,6 +95,60 @@ export type ChatTurnStatus = 'idle' | 'streaming' | 'error';
  */
 export type SendIntent = 'queue' | 'steer';
 
+export interface CompactCommand {
+  instructions?: string;
+  continueWith?: string;
+}
+
+/** 解析 `/compact`（压完即停）与 `/compact <指令>`（压完即续）；不匹配返回 `undefined`。 */
+export function parseCompactCommand(text: string): CompactCommand | undefined {
+  const match = /^\/compact(?:\s+([\s\S]+))?$/.exec(text.trim());
+  if (match === null) {
+    return undefined;
+  }
+  const rest = match[1]?.trim();
+  if (rest === undefined || rest.length === 0) {
+    return {};
+  }
+  return { instructions: rest, continueWith: rest };
+}
+
+function compactionActiveFromChunk(chunk: RunkoChunk): boolean | undefined {
+  if (chunk.type !== 'data-compaction-status') {
+    return undefined;
+  }
+  const data: unknown = chunk.data;
+  if (typeof data !== 'object' || data === null) {
+    return undefined;
+  }
+  if ('phase' in data && typeof data.phase === 'string') {
+    if (data.phase === 'started') {
+      return true;
+    }
+    if (
+      data.phase === 'completed' ||
+      data.phase === 'failed' ||
+      data.phase === 'aborted'
+    ) {
+      return false;
+    }
+  }
+  if ('status' in data && typeof data.status === 'string') {
+    if (data.status === 'running' || data.status === 'started') {
+      return true;
+    }
+    if (
+      data.status === 'completed' ||
+      data.status === 'failed' ||
+      data.status === 'aborted' ||
+      data.status === 'done'
+    ) {
+      return false;
+    }
+  }
+  return undefined;
+}
+
 export interface UseChatMessagesResult {
   messages: RunkoUIMessage[];
   /** 短命占位：起轮那条真实 `MessageFrame` 一到就按 FIFO 弹出（见文件头）。用 `timeline.ts` 的 `buildRenderEntries` 把它们与 `messages` 交错渲染。 */
@@ -97,6 +157,14 @@ export interface UseChatMessagesResult {
   error: string | undefined;
   /** 从 `sendMessage` 起、到这一轮第一帧到达为止恒为 true——chat-webapp 技术方案 docs/ingress/tech/chat-webapp.md §8 那个「沙盒恢复中…」的闸门。 */
   awaitingFirstEvent: boolean;
+  /** 一轮进行中、正在等待模型产出下一段可见内容（首字到达前或工具执行完毕等下一步）。 */
+  waitingForModel: boolean;
+  /** 当前是否正在执行上下文压缩（手动请求或收到 `data-compaction-status` 进度帧）。 */
+  compacting: boolean;
+  /** 非错误的压缩提示（如空会话 `nothing_to_compact` 的「暂无可压缩的对话」）。 */
+  compactionNotice: string | undefined;
+  /** 手动触发上下文压缩（裸 `/compact` 或带 `instructions`/`continueWith`）。 */
+  compactConversation: (opts?: CompactCommand) => void;
   /**
    * 服务端持有的[待发队列](../../../../../docs/terms.md)（docs/logic/orchestration/tech/steer-and-queue.md）
    * ——初值来自会话详情，之后由直播流的 `QueueFrame` 与删除/清空的响应快照覆盖。
@@ -232,6 +300,11 @@ export function useChatMessages(
   );
   const [error, setError] = useState<string | undefined>(undefined);
   const [awaitingFirstEvent, setAwaitingFirstEvent] = useState(false);
+  const [waitingForModel, setWaitingForModel] = useState(false);
+  const [compacting, setCompacting] = useState(false);
+  const [compactionNotice, setCompactionNotice] = useState<string | undefined>(
+    undefined,
+  );
   const [stopping, setStopping] = useState(false);
   const [submittingCallIds, setSubmittingCallIds] = useState<
     ReadonlySet<string>
@@ -341,6 +414,8 @@ export function useChatMessages(
       return;
     }
     setAwaitingFirstEvent(false);
+    setWaitingForModel(false);
+    setCompacting(false);
     setStatus((prev) => (prev === 'streaming' ? 'idle' : prev));
     setStopping(false); // 「正在停」的中间态也该结束：服务端已经没有轮可停了
   }, []);
@@ -378,6 +453,7 @@ export function useChatMessages(
           }
           turnInProgressRef.current = true;
           setStatus('streaming');
+          setWaitingForModel(false);
           setAwaitingFirstEvent(true);
           return;
         }
@@ -406,11 +482,13 @@ export function useChatMessages(
           // 下一轮同样要走一整段[起轮装配](../../../../../docs/terms.md)才会出第一帧
           // ——与用户手动发消息那条路一样，AI 侧先摆上「正在准备…」占位，别让时间线
           // 静止在上一轮的收尾上。第一帧一到（或轮状态快照告知没轮在跑）就复位。
+          setWaitingForModel(false);
           setAwaitingFirstEvent(true);
           return;
         }
 
         turnInProgressRef.current = false;
+        setWaitingForModel(false);
         setStatus(statusFromTurnEnd(metadata));
       },
       () => {
@@ -463,6 +541,28 @@ export function useChatMessages(
           Date.now() + FAST_RECONNECT_WINDOW_MS;
         return;
       }
+      if (!isMessageFrame(frame)) {
+        const active = compactionActiveFromChunk(frame.chunk);
+        if (active !== undefined) {
+          if (active) {
+            setAwaitingFirstEvent(false);
+            setWaitingForModel(false);
+            setCompacting(true);
+          } else {
+            setCompacting(false);
+            if (turnInProgressRef.current) {
+              setWaitingForModel(true);
+            }
+          }
+          return;
+        }
+      } else if (frame.message.metadata?.compaction !== undefined) {
+        setAwaitingFirstEvent(false);
+        setCompacting(false);
+        if (turnInProgressRef.current) {
+          setWaitingForModel(true);
+        }
+      }
       const seq = frame.seq;
       if (seq !== undefined) {
         // 去重：兜住 tail 重连时的重叠段与重复投递
@@ -472,7 +572,41 @@ export function useChatMessages(
         seenSeqs.current.add(seq);
         lastSeqRef.current = Math.max(lastSeqRef.current, seq);
       }
-      setAwaitingFirstEvent(false);
+      // 起轮时会先落盘并广播用户自己刚发的消息帧；此时模型还没产出任何内容，不能提前清掉「正在准备…」。
+      if (isMessageFrame(frame)) {
+        if (
+          frame.message.role !== 'user' ||
+          frame.message.metadata?.compaction !== undefined
+        ) {
+          setAwaitingFirstEvent(false);
+          if (frame.message.metadata?.compaction === undefined) {
+            setWaitingForModel(false);
+          }
+        }
+      } else {
+        setAwaitingFirstEvent(false);
+        const chunkType = frame.chunk.type;
+        if (
+          chunkType === 'start' ||
+          chunkType === 'start-step' ||
+          chunkType === 'tool-output-available' ||
+          chunkType === 'tool-output-error' ||
+          chunkType === 'tool-output-denied'
+        ) {
+          setWaitingForModel(true);
+        } else if (
+          chunkType === 'reasoning-start' ||
+          chunkType === 'reasoning-delta' ||
+          chunkType === 'text-start' ||
+          chunkType === 'text-delta' ||
+          chunkType === 'tool-input-start' ||
+          chunkType === 'tool-input-available' ||
+          chunkType === 'tool-approval-request' ||
+          chunkType === 'message-metadata'
+        ) {
+          setWaitingForModel(false);
+        }
+      }
       // `ledgerRef.current` 只在「挂载」到「上面那个构造 effect 跑完」之间那一瞬是
       // `undefined`。开 tail 的那个 effect 声明在它后面（同一阶段的 passive effect
       // 按声明顺序执行），所以真正调到这里时它一定已经就位。这里用可选链兜着，不用
@@ -609,10 +743,56 @@ export function useChatMessages(
     };
   }, [conversationId, openTail, transport]);
 
+  const compactConversation = useCallback(
+    (opts?: CompactCommand) => {
+      setCompactionNotice(undefined);
+      setError(undefined);
+      setCompacting(true);
+      postCompactConversation(conversationId, opts).then(
+        (ack) => {
+          setCompacting(false);
+          if (ack.status === 'skipped') {
+            setCompactionNotice('暂无可压缩的对话');
+            return;
+          }
+          if (ack.continued === true) {
+            turnInProgressRef.current = true;
+            reconnectAttemptRef.current = 0;
+            setStatus('streaming');
+            setAwaitingFirstEvent(true);
+          }
+          openTail();
+        },
+        (compactError: unknown) => {
+          setCompacting(false);
+          if (
+            compactError instanceof ChatApiError &&
+            compactError.status === 409
+          ) {
+            setError(
+              compactError.message.includes('稍后再试') ?
+                compactError.message
+              : '当前会话暂时无法压缩，请稍后再试',
+            );
+            return;
+          }
+          setError(describeError(compactError));
+        },
+      );
+    },
+    [conversationId, openTail],
+  );
+
   const sendMessage = useCallback(
     (text: string, intent: SendIntent = 'queue') => {
       const trimmed = text.trim();
       if (trimmed.length === 0) {
+        return;
+      }
+
+      const compactCommand = parseCompactCommand(trimmed);
+      if (compactCommand !== undefined) {
+        compactConversation(compactCommand);
         return;
       }
 
@@ -702,6 +882,7 @@ export function useChatMessages(
       ]);
       setStatus('streaming');
       setError(undefined);
+      setWaitingForModel(false);
       setAwaitingFirstEvent(true);
       turnInProgressRef.current = true;
       reconnectAttemptRef.current = 0;
@@ -719,6 +900,7 @@ export function useChatMessages(
         .catch((postError: unknown) => {
           turnInProgressRef.current = false;
           setAwaitingFirstEvent(false);
+          setWaitingForModel(false);
           setStatus('error');
           setError(describeError(postError));
           // 这一轮根本没起来——把乐观回显撤掉。
@@ -727,7 +909,13 @@ export function useChatMessages(
           );
         });
     },
-    [conversationId, openTail, messages.length, waitingCallIds],
+    [
+      conversationId,
+      openTail,
+      messages.length,
+      waitingCallIds,
+      compactConversation,
+    ],
   );
 
   const removeQueuedMessage = useCallback(
@@ -969,6 +1157,10 @@ export function useChatMessages(
       status,
       error,
       awaitingFirstEvent,
+      waitingForModel,
+      compacting,
+      compactionNotice,
+      compactConversation,
       queuedMessages,
       sendMessage,
       removeQueuedMessage,
@@ -988,6 +1180,10 @@ export function useChatMessages(
       status,
       error,
       awaitingFirstEvent,
+      waitingForModel,
+      compacting,
+      compactionNotice,
+      compactConversation,
       queuedMessages,
       sendMessage,
       removeQueuedMessage,

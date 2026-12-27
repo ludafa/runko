@@ -19,6 +19,11 @@ export type {
   ChatReconnectFrameReconnectEnumKey,
 } from './types/ChatReconnectFrame.ts';
 export type { ChatTurnStateFrame } from './types/ChatTurnStateFrame.ts';
+export type {
+  CompactAck,
+  CompactAckOkEnumKey,
+  CompactAckStatusEnumKey,
+} from './types/CompactAck.ts';
 export type { ConsoleConversation } from './types/ConsoleConversation.ts';
 export type {
   ConsoleNode,
@@ -182,6 +187,18 @@ export type {
   PostApiChatConversationsIdApprovalsCallidPathParams,
 } from './types/PostApiChatConversationsIdApprovalsCallid.ts';
 export type {
+  PostApiChatConversationsIdCompact200,
+  PostApiChatConversationsIdCompact401,
+  PostApiChatConversationsIdCompact404,
+  PostApiChatConversationsIdCompact409,
+  PostApiChatConversationsIdCompact500,
+  PostApiChatConversationsIdCompact503,
+  PostApiChatConversationsIdCompactMutation,
+  PostApiChatConversationsIdCompactMutationRequest,
+  PostApiChatConversationsIdCompactMutationResponse,
+  PostApiChatConversationsIdCompactPathParams,
+} from './types/PostApiChatConversationsIdCompact.ts';
+export type {
   PostApiChatConversationsIdMessages202,
   PostApiChatConversationsIdMessages401,
   PostApiChatConversationsIdMessages404,
@@ -269,6 +286,7 @@ export type {
   PostChatMessageInput,
   PostChatMessageInputIntentEnumKey,
 } from './types/PostChatMessageInput.ts';
+export type { PostCompactInput } from './types/PostCompactInput.ts';
 export type { PresenceInput } from './types/PresenceInput.ts';
 export type { PushAck, PushAckOkEnumKey } from './types/PushAck.ts';
 export type { PushConfig } from './types/PushConfig.ts';
@@ -301,6 +319,7 @@ export { getApiPushConfig } from './clients/getApiPushConfig.ts';
 export { postApiChatConversations } from './clients/postApiChatConversations.ts';
 export { postApiChatConversationsIdAbort } from './clients/postApiChatConversationsIdAbort.ts';
 export { postApiChatConversationsIdApprovalsCallid } from './clients/postApiChatConversationsIdApprovalsCallid.ts';
+export { postApiChatConversationsIdCompact } from './clients/postApiChatConversationsIdCompact.ts';
 export { postApiChatConversationsIdMessages } from './clients/postApiChatConversationsIdMessages.ts';
 export { postApiChatConversationsIdPresence } from './clients/postApiChatConversationsIdPresence.ts';
 export { postApiChatConversationsIdQuestionsCallid } from './clients/postApiChatConversationsIdQuestionsCallid.ts';
@@ -316,6 +335,8 @@ export { chatConfigDefaultProviderEnum } from './types/ChatConfig.ts';
 export { chatConfigModelEnum } from './types/ChatConfig.ts';
 export { chatConfigProvidersEnum } from './types/ChatConfig.ts';
 export { chatReconnectFrameReconnectEnum } from './types/ChatReconnectFrame.ts';
+export { compactAckOkEnum } from './types/CompactAck.ts';
+export { compactAckStatusEnum } from './types/CompactAck.ts';
 export { consoleNodeStateEnum } from './types/ConsoleNode.ts';
 export { consoleOfflineAckOkEnum } from './types/ConsoleOfflineAck.ts';
 export { consoleOnlineAckOkEnum } from './types/ConsoleOnlineAck.ts';
@@ -337,6 +358,7 @@ export { chatMessageFrameSchema } from './zod/chatMessageFrameSchema.ts';
 export { chatQueueFrameSchema } from './zod/chatQueueFrameSchema.ts';
 export { chatReconnectFrameSchema } from './zod/chatReconnectFrameSchema.ts';
 export { chatTurnStateFrameSchema } from './zod/chatTurnStateFrameSchema.ts';
+export { compactAckSchema } from './zod/compactAckSchema.ts';
 export { consoleConversationSchema } from './zod/consoleConversationSchema.ts';
 export { consoleNodeSchema } from './zod/consoleNodeSchema.ts';
 export { consoleOfflineAckSchema } from './zod/consoleOfflineAckSchema.ts';
@@ -456,6 +478,17 @@ export {
   postApiChatConversationsIdApprovalsCallidPathParamsSchema,
 } from './zod/postApiChatConversationsIdApprovalsCallidSchema.ts';
 export {
+  postApiChatConversationsIdCompact200Schema,
+  postApiChatConversationsIdCompact401Schema,
+  postApiChatConversationsIdCompact404Schema,
+  postApiChatConversationsIdCompact409Schema,
+  postApiChatConversationsIdCompact500Schema,
+  postApiChatConversationsIdCompact503Schema,
+  postApiChatConversationsIdCompactMutationRequestSchema,
+  postApiChatConversationsIdCompactMutationResponseSchema,
+  postApiChatConversationsIdCompactPathParamsSchema,
+} from './zod/postApiChatConversationsIdCompactSchema.ts';
+export {
   postApiChatConversationsIdMessages202Schema,
   postApiChatConversationsIdMessages401Schema,
   postApiChatConversationsIdMessages404Schema,
@@ -539,6 +572,7 @@ export {
 } from './zod/postApiPushUnsubscribeSchema.ts';
 export { postApprovalInputSchema } from './zod/postApprovalInputSchema.ts';
 export { postChatMessageInputSchema } from './zod/postChatMessageInputSchema.ts';
+export { postCompactInputSchema } from './zod/postCompactInputSchema.ts';
 export { presenceInputSchema } from './zod/presenceInputSchema.ts';
 export { pushAckSchema } from './zod/pushAckSchema.ts';
 export { pushConfigSchema } from './zod/pushConfigSchema.ts';

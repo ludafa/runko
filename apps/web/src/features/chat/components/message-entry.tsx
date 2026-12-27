@@ -39,6 +39,7 @@ import {
 import { findToolTiming, isRunkoToolPart, toolPartName } from '../timeline';
 import type { PendingApprovalPart } from './approval-card';
 import { ApprovalCard } from './approval-card';
+import { CompactionCard } from './compaction-card';
 import { ErrorBar } from './error-bar';
 import { FileChangeBadges } from './file-change-badges';
 import { PlanChecklist } from './plan-checklist';
@@ -106,6 +107,15 @@ export function MessageEntry({
   // 防御性判断——runko 从不往账本里塞 system 消息（系统提示词是单独传给 streamText() 的，见 loop.ts 的 runOneStep）
   if (message.role === 'system') {
     return null;
+  }
+
+  if (message.metadata?.compaction !== undefined) {
+    return (
+      <CompactionCard
+        message={message}
+        compaction={message.metadata.compaction}
+      />
+    );
   }
 
   if (message.role === 'user') {

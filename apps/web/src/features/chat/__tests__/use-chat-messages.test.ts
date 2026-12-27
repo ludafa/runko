@@ -1608,3 +1608,83 @@ describe('useChatMessages — 停止本轮（docs/logic/orchestration/tech/turn-
     stream.close();
   });
 });
+
+describe('useChatMessages — waitingForModel 与 awaitingFirstEvent 状态切换', () => {
+  it('收到自己的用户消息帧时保持 awaitingFirstEvent，进入模型输出与工具间隙正确切换 waitingForModel', async () => {
+    const fake = setup();
+    const mountStream = fake.queueStream();
+    const turnStream = fake.queueStream();
+    const { result } = renderHook(() => useChatMessages('sess_1', []));
+
+    await waitFor(() => {
+      expect(fake.streamRequests).toHaveLength(1);
+    });
+
+    act(() => {
+      result.current.sendMessage('你好');
+    });
+    expect(result.current.awaitingFirstEvent).toBe(true);
+    expect(result.current.waitingForModel).toBe(false);
+
+    await waitFor(() => {
+      expect(fake.streamRequests).toHaveLength(2);
+    });
+
+    // 服务端广播用户自己刚发的 MessageFrame，此时模型还没开始产出。
+    act(() => {
+      turnStream.pushMessage(1, userMessage('u1', '你好'));
+    });
+    await waitFor(() => {
+      expect(result.current.messages).toHaveLength(1);
+    });
+    expect(result.current.awaitingFirstEvent).toBe(true);
+    expect(result.current.waitingForModel).toBe(false);
+
+    // start 抵达：准备结束、进入等待模型阶段。
+    act(() => {
+      turnStream.pushChunk(startChunk('a1'));
+    });
+    await waitFor(() => {
+      expect(result.current.awaitingFirstEvent).toBe(false);
+    });
+    expect(result.current.waitingForModel).toBe(true);
+
+    // 开始流式推理：收起通用「思考中…」，由 ReasoningBlock 接管。
+    act(() => {
+      turnStream.pushChunk({ type: 'reasoning-start', id: 'r1' });
+    });
+    await waitFor(() => {
+      expect(result.current.waitingForModel).toBe(false);
+    });
+
+    // 工具调用与返回结果后等待模型下一步：再次进入 waitingForModel。
+    act(() => {
+      turnStream.pushChunk(
+        toolInputAvailableChunk('c1', 'list-dir', { path: '/' }),
+      );
+      turnStream.pushChunk({
+        type: 'tool-output-available',
+        toolCallId: 'c1',
+        output: { ok: true },
+      });
+    });
+    await waitFor(() => {
+      expect(result.current.waitingForModel).toBe(true);
+    });
+
+    // 轮收尾：先 finish 再独立 message-metadata，清空 waitingForModel。
+    act(() => {
+      turnStream.pushChunk(finishChunk('stop'));
+      turnStream.pushChunk(
+        messageMetadataChunk({ turn: 1, usage: {}, status: 'completed' }),
+      );
+    });
+    await waitFor(() => {
+      expect(result.current.status).toBe('idle');
+    });
+    expect(result.current.waitingForModel).toBe(false);
+    expect(result.current.awaitingFirstEvent).toBe(false);
+    mountStream.close();
+    turnStream.close();
+  });
+});

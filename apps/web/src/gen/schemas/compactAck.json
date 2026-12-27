@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "properties": {
+    "ok": { "type": "boolean", "enum": [true] },
+    "status": { "type": "string", "enum": ["compacted", "skipped"] },
+    "reason": { "type": "string" },
+    "tokensBefore": { "type": "number", "minimum": 0 },
+    "tokensAfter": { "type": "number", "minimum": 0 },
+    "summarizedMessageCount": { "type": "integer", "minimum": 0 },
+    "durationMs": { "type": "number", "minimum": 0 },
+    "continued": { "type": "boolean" }
+  },
+  "required": ["ok", "status"],
+  "x-readme-ref-name": "CompactAck"
+}

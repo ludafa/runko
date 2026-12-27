@@ -8,6 +8,7 @@ export { chatMessageFrameSchema } from './chatMessageFrameSchema.ts';
 export { chatQueueFrameSchema } from './chatQueueFrameSchema.ts';
 export { chatReconnectFrameSchema } from './chatReconnectFrameSchema.ts';
 export { chatTurnStateFrameSchema } from './chatTurnStateFrameSchema.ts';
+export { compactAckSchema } from './compactAckSchema.ts';
 export { consoleConversationSchema } from './consoleConversationSchema.ts';
 export { consoleNodeSchema } from './consoleNodeSchema.ts';
 export { consoleOfflineAckSchema } from './consoleOfflineAckSchema.ts';
@@ -127,6 +128,17 @@ export {
   postApiChatConversationsIdApprovalsCallidPathParamsSchema,
 } from './postApiChatConversationsIdApprovalsCallidSchema.ts';
 export {
+  postApiChatConversationsIdCompact200Schema,
+  postApiChatConversationsIdCompact401Schema,
+  postApiChatConversationsIdCompact404Schema,
+  postApiChatConversationsIdCompact409Schema,
+  postApiChatConversationsIdCompact500Schema,
+  postApiChatConversationsIdCompact503Schema,
+  postApiChatConversationsIdCompactMutationRequestSchema,
+  postApiChatConversationsIdCompactMutationResponseSchema,
+  postApiChatConversationsIdCompactPathParamsSchema,
+} from './postApiChatConversationsIdCompactSchema.ts';
+export {
   postApiChatConversationsIdMessages202Schema,
   postApiChatConversationsIdMessages401Schema,
   postApiChatConversationsIdMessages404Schema,
@@ -210,6 +222,7 @@ export {
 } from './postApiPushUnsubscribeSchema.ts';
 export { postApprovalInputSchema } from './postApprovalInputSchema.ts';
 export { postChatMessageInputSchema } from './postChatMessageInputSchema.ts';
+export { postCompactInputSchema } from './postCompactInputSchema.ts';
 export { presenceInputSchema } from './presenceInputSchema.ts';
 export { pushAckSchema } from './pushAckSchema.ts';
 export { pushConfigSchema } from './pushConfigSchema.ts';

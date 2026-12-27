@@ -131,6 +131,19 @@ export const abortTurnAckSchema = z.object({
   queue: z.array(queuedMessageSchema),
 });
 
+export const compactAckSchema = z.object({
+  ok: z.literal(true),
+  status: z.enum(['compacted', 'skipped']),
+  reason: z.string().optional(),
+  tokensBefore: z.number().nonnegative().optional(),
+  tokensAfter: z.number().nonnegative().optional(),
+  summarizedMessageCount: z.number().int().nonnegative().optional(),
+  durationMs: z.number().nonnegative().optional(),
+  continued: z.boolean().optional(),
+});
+
+export type CompactAck = z.infer<typeof compactAckSchema>;
+
 /**
  * `{ turnActive }` — [轮状态快照](../../../../../docs/terms.md)（`apps/node-server` 的
  * `turnStateFrameSchema` 的手写镜像，docs/ingress/tech/chat-webapp.md §5.1）。每条
@@ -360,7 +373,7 @@ export const chatConfigSchema = z.object({
   providers: z.array(conversationProviderSchema),
   defaultProvider: conversationProviderSchema,
   /** `'demo'` = 没配模型 key，用的是[演示模型](../../../../../docs/terms.md)。 */
-  model: z.enum(['deepseek', 'demo']),
+  model: z.enum(['deepseek', 'openai-compatible', 'demo']),
   /**
    * 有没有[集群控制台](../../../../../docs/terms.md)（`/console`）：Node 版有，Cloudflare 版没有。
    * 可选是为了让前端也能对着不报这一项的服务端跑——缺省按「有」处理。

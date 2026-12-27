@@ -22,6 +22,7 @@ type ConversationObjectRpc = Pick<
   ConversationObject,
   | 'enqueue'
   | 'abort'
+  | 'compact'
   | 'removeQueued'
   | 'clearQueue'
   | 'listQueue'
@@ -83,6 +84,7 @@ export function createCloudflareBackend(env: Env): ConversationBackend {
   const runtime: ConversationRuntime = {
     enqueue: (id, input, opts) => stubFor(env, id).enqueue(id, input, opts),
     abort: (id) => stubFor(env, id).abort(id),
+    compact: (id, opts) => stubFor(env, id).compact(id, opts),
     removeQueued: (id, messageId) =>
       stubFor(env, id).removeQueued(id, messageId),
     clearQueue: (id) => stubFor(env, id).clearQueue(id),

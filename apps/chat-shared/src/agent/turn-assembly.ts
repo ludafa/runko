@@ -31,6 +31,7 @@ import { hasConversationGrant } from './conversation-grants.js';
 import type { GithubApp, GithubRepoRef } from './github-app.js';
 import { GithubRepoForbiddenError, splitFullName } from './github-app.js';
 import { LocalWorkspaceTooLargeError } from './local-sandbox.js';
+import { resolveModelContextWindow } from './model.js';
 import type { AcquireMode, SandboxManager } from './sandbox-manager.js';
 import {
   buildModelText,
@@ -123,6 +124,8 @@ export interface ChatTurnAssemblyDeps {
   logger?: Logger;
   /** [联网搜索](../../../../docs/terms.md)工具——不传时按 `EXA_API_KEY` 决定注不注册；显式传入用于测试。 */
   webSearchTool?: Tool;
+  /** 解析模型上下文窗口大小（token）；缺省按 `env.RUNKO_CONTEXT_WINDOW` 或默认 128k。 */
+  resolveContextWindow?: () => number;
   /** 读审批档位、联网搜索 key 的地方。缺省 `process.env`。 */
   env?: EnvLike;
 }
@@ -437,6 +440,8 @@ export function createChatTurnAssembly(
         acquired.workspace
       : gateWorkspace(acquired.workspace);
 
+    const contextWindow =
+      deps.resolveContextWindow?.() ?? resolveModelContextWindow(env);
     const preparation: TurnPreparation = {
       workspace,
       model,
@@ -455,6 +460,7 @@ export function createChatTurnAssembly(
       ),
       onApproval,
       modelText,
+      compaction: { contextWindow },
       ...(Object.keys(tools).length > 0 ? { tools } : {}),
       ...(deps.telemetry !== undefined ? { telemetry: deps.telemetry } : {}),
     };
@@ -510,6 +516,21 @@ export function mergeHooks(...groups: RuntimeHooks[]): RuntimeHooks {
     onHandOff: async (event) => {
       for (const group of groups) {
         await group.onHandOff?.(event);
+      }
+    },
+    onCompactionStarted: (event) => {
+      for (const group of groups) {
+        group.onCompactionStarted?.(event);
+      }
+    },
+    onCompactionCompleted: (event) => {
+      for (const group of groups) {
+        group.onCompactionCompleted?.(event);
+      }
+    },
+    onCompactionFailed: (event) => {
+      for (const group of groups) {
+        group.onCompactionFailed?.(event);
       }
     },
   } satisfies Required<RuntimeHooks>;

@@ -23,16 +23,22 @@ import { MockLanguageModelV4 } from 'ai/test';
 import type { EnvLike } from '../env.js';
 import { processEnv } from '../env.js';
 
-/** 假的用量数字：账本里那一行 metadata 要有值，看起来才像一次真的调用。 */
-const USAGE = {
-  inputTokens: {
-    total: 8,
-    noCache: 8,
-    cacheRead: undefined,
-    cacheWrite: undefined,
-  },
-  outputTokens: { total: 4, text: 4, reasoning: undefined },
-} as const;
+/** 根据提示词体积估算演示模型的假用量，让自动压缩水位能反映大段输入。 */
+function usageForPrompt(prompt: readonly { role: string; content: unknown }[]) {
+  const serialized = JSON.stringify(prompt);
+  const inputTotal = Math.max(8, Math.ceil(serialized.length / 4));
+  return {
+    inputTokens: {
+      total: inputTotal,
+      noCache: inputTotal,
+      cacheRead: undefined,
+      cacheWrite: undefined,
+    },
+    outputTokens: { total: 4, text: 4, reasoning: undefined },
+  };
+}
+
+type DemoUsage = ReturnType<typeof usageForPrompt>;
 
 /** 复述时每小段之间的间隔（毫秒）。留着可调是为了让一轮能跑得足够久——多副本测试要在中途杀进程。 */
 function chunkDelayMs(env: EnvLike): number {
@@ -76,6 +82,30 @@ export function parseDemoCommand(text: string): DemoCommand | undefined {
  * 逐层判形状而不是断言：这串东西由 AI SDK 组装，内容部件的形状随版本演化，认不出来就当
  * 没有文字（模型退回复述空串），不该让一轮崩在这里。
  */
+function textOfMessage(message: { role: string; content: unknown }): string {
+  const { content } = message;
+  if (typeof content === 'string') {
+    return content;
+  }
+  if (!Array.isArray(content)) {
+    return '';
+  }
+  const texts: string[] = [];
+  for (const part of content) {
+    if (
+      typeof part === 'object' &&
+      part !== null &&
+      'type' in part &&
+      part.type === 'text' &&
+      'text' in part &&
+      typeof part.text === 'string'
+    ) {
+      texts.push(part.text);
+    }
+  }
+  return texts.join('\n');
+}
+
 function lastUserText(
   prompt: readonly { role: string; content: unknown }[],
 ): string {
@@ -84,29 +114,76 @@ function lastUserText(
     if (message === undefined || message.role !== 'user') {
       continue;
     }
-    const { content } = message;
-    if (typeof content === 'string') {
-      return content;
-    }
-    if (!Array.isArray(content)) {
-      return '';
-    }
-    const texts: string[] = [];
-    for (const part of content) {
-      if (
-        typeof part === 'object' &&
-        part !== null &&
-        'type' in part &&
-        part.type === 'text' &&
-        'text' in part &&
-        typeof part.text === 'string'
-      ) {
-        texts.push(part.text);
-      }
-    }
-    return texts.join('\n');
+    return textOfMessage(message);
   }
   return '';
+}
+
+const COMPACTION_PROMPT_MARKER = 'Summarize the earlier conversation';
+const COMPACTION_SECTION_MARKER = '1. Primary Request and User Constraints';
+const COMPACTION_INSTRUCTIONS_MARKER =
+  'Additional User Compaction Instructions:';
+
+function isCompactionPrompt(text: string): boolean {
+  return (
+    text.includes(COMPACTION_PROMPT_MARKER) &&
+    text.includes(COMPACTION_SECTION_MARKER)
+  );
+}
+
+function buildDemoCompactionSummary(
+  prompt: readonly { role: string; content: unknown }[],
+  instructionText: string,
+): string {
+  const earlierUserHighlights: string[] = [];
+  for (let index = 0; index < prompt.length - 1; index += 1) {
+    const message = prompt[index];
+    if (message === undefined || message.role !== 'user') {
+      continue;
+    }
+    const snippet = textOfMessage(message).replaceAll(/\s+/g, ' ').trim();
+    if (snippet.length > 0) {
+      earlierUserHighlights.push(snippet.slice(0, 120));
+    }
+  }
+  const instructionsIndex = instructionText.indexOf(
+    COMPACTION_INSTRUCTIONS_MARKER,
+  );
+  const customInstructions =
+    instructionsIndex >= 0 ?
+      instructionText
+        .slice(instructionsIndex + COMPACTION_INSTRUCTIONS_MARKER.length)
+        .trim()
+    : '';
+  const highlights =
+    earlierUserHighlights.length > 0 ?
+      earlierUserHighlights
+        .slice(-5)
+        .map((line) => `- ${line}`)
+        .join('\n')
+    : '- （无早期用户发言）';
+  return [
+    '1. Primary Request and User Constraints',
+    highlights,
+    ...(customInstructions.length > 0 ?
+      [`- 压缩指令：${customInstructions}`]
+    : []),
+    '',
+    '2. Completed Work & File References',
+    '- 已由演示模型汇总上述对话历史。',
+    '',
+    '3. Key Decisions & Rationale',
+    '- 保留早期用户需求重点，未做额外假设。',
+    '',
+    '4. Errors, Fixes & Abandoned Approaches',
+    '- 无。',
+    '',
+    '5. Current Working State',
+    '- 上下文已压缩为检查点。',
+    '',
+    '6. Next Steps',
+    '- 等待或执行用户后续指令。',
+  ].join('\n');
 }
 
 /** 把一段话切成小块，好让它一小段一小段地流出来。 */
@@ -118,7 +195,11 @@ function chunksOf(text: string, size = 12): string[] {
   return pieces.length > 0 ? pieces : [''];
 }
 
-function textStream(text: string, delayMs: number): ReadableStream {
+function textStream(
+  text: string,
+  delayMs: number,
+  usage: DemoUsage,
+): ReadableStream {
   const deltas = chunksOf(text).map((delta) => ({
     type: 'text-delta' as const,
     id: 't1',
@@ -133,7 +214,7 @@ function textStream(text: string, delayMs: number): ReadableStream {
       {
         type: 'finish' as const,
         finishReason: { unified: 'stop' as const, raw: undefined },
-        usage: USAGE,
+        usage,
       },
     ],
     initialDelayInMs: null,
@@ -144,6 +225,7 @@ function textStream(text: string, delayMs: number): ReadableStream {
 function toolCallStream(
   tool: 'bash' | 'ask-user',
   argument: string,
+  usage: DemoUsage,
 ): ReadableStream {
   const input =
     tool === 'bash' ? { command: argument } : { question: argument };
@@ -159,7 +241,7 @@ function toolCallStream(
       {
         type: 'finish' as const,
         finishReason: { unified: 'tool-calls' as const, raw: undefined },
-        usage: USAGE,
+        usage,
       },
     ],
     initialDelayInMs: null,
@@ -179,18 +261,23 @@ export function demoStreamFor(
   env: EnvLike = processEnv(),
 ): ReadableStream {
   const delayMs = chunkDelayMs(env);
+  const usage = usageForPrompt(prompt);
   // 上一条是工具结果 = 这次调用已经有人答过了：说一句收尾，别再调一次工具。
   if (prompt.at(-1)?.role === 'tool') {
-    return textStream('好了，上面那步的结果我拿到了。', delayMs);
+    return textStream('好了，上面那步的结果我拿到了。', delayMs, usage);
   }
   const text = lastUserText(prompt);
+  if (isCompactionPrompt(text)) {
+    return textStream(buildDemoCompactionSummary(prompt, text), delayMs, usage);
+  }
   const command = parseDemoCommand(text);
   if (command !== undefined) {
-    return toolCallStream(command.tool, command.argument);
+    return toolCallStream(command.tool, command.argument, usage);
   }
   return textStream(
     text.length > 0 ? `你说：${text}\n\n${HINT}` : HINT,
     delayMs,
+    usage,
   );
 }
 

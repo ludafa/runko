@@ -25,6 +25,7 @@ export type ChatConfigDefaultProviderEnumKey =
 
 export const chatConfigModelEnum = {
   deepseek: 'deepseek',
+  'openai-compatible': 'openai-compatible',
   demo: 'demo',
 } as const;
 
