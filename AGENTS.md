@@ -38,6 +38,7 @@ pnpm workspace 三组成员（见 [pnpm-workspace.yaml](./pnpm-workspace.yaml)�
 | `@runko-chat/web`                      | chat 应用前端：Vite + React + TanStack Router + ui-sdk + Tailwind           | core                                          |
 | `@runko-chat/cloudflare-worker-server` | 双角色 Worker：进程内直连真实 CF Sandbox，同时对外提供 BYO 网关端点                  | sdk, sandbox-cloudflare                       |
 | `@runko/examples`                      | 示例集（实验田），`pnpm example <编号>` 即跑；只有 typecheck，无 build/test          | sdk, just-bash, sandbox-e2b/vercel/cloudflare |
+| `@runko/e2e`                           | 真浏览器黑盒 E2E 套件（`e2e-inc/e2e`）；只有 typecheck/lint，不随 `pnpm -r test` 跑，走 `pnpm test:e2e` / `test:e2e:video` | **无**——禁止导入内部源码 |
 | `@runko/docs`                          | VitePress 设计文档站，**可独立部署**；有 build/typecheck，另有 `check`（front matter 体检） | **无**——它只把 markdown 编译成站点            |
 
 `apps/*` 并入根 workspace，是因为它们要用 `workspace:*` 协议解析 `@runko/*`（独立子 workspace 解析不到）；`examples` 与 `docs` 不带 `/*`——它们的根目录自身就是那个成员。
@@ -110,7 +111,7 @@ pnpm workspace 三组成员（见 [pnpm-workspace.yaml](./pnpm-workspace.yaml)�
 - **独立的活并行扇出**：改不同文件/包、彼此无依赖的工单，同一条消息里多个 Agent 并发后台跑，别串行排队。耦合的（core→server→web 这种）才串。
 - **机械活拆小 + 选便宜档**：批量改名/字面量替换这类无需推理的任务，用小工单 + Agent 的 `model`/`effort` 调低档，别配全套重流程。
 - **大规模独立扇出**（一次性迁很多文件/审很多点）才考虑 workflow，且需用户显式 opt-in（说「用 workflow」），不设默认。
-- **成块功能与验收编排**：使用 `.agents/agents/` 下的 4 个专职 subagent（`coder`、`e2e-tester`、`tester`、`orchestrator`），严格遵循常驻规则 [testing-and-e2e.md](./.agents/rules/testing-and-e2e.md) 的 E2E-First、基于 `features/` 并行盲写、红灯合法交付与分权审计流程。
+- **成块功能与验收编排**：使用 `.agents/agents/` 下的 4 个专职 subagent（`coder`、`e2e-tester`、`tester`、`orchestrator`），严格遵循常驻规则 [testing-and-e2e.md](./.agents/rules/testing-and-e2e.md) 的 E2E-First、基于 `features/` 并行盲写、红灯合法交付与分权审计流程；编写或运行真浏览器 E2E（含本地 `qwen3:30b` 与录屏验收）前请先阅读 [.agents/skills/e2e/SKILL.md](./.agents/skills/e2e/SKILL.md) 与 [.agents/skills/runko-e2e/SKILL.md](./.agents/skills/runko-e2e/SKILL.md)。
 
 ## 版本管理与提交规范
 

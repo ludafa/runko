@@ -37,3 +37,7 @@ docs/.vitepress/dist/
 *.db
 *.db-shm
 *.db-wal
+
+# e2e-inc/e2e 运行产物（保留可选的 replay 缓存）
+.e2e/*
+!.e2e/cache/*.replay.yaml

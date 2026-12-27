@@ -1,0 +1,25 @@
+{
+  "name": "@runko/e2e",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Runko 真浏览器黑盒 E2E 测试套件（仅配 typecheck/lint，不随 pnpm -r test 跑）",
+  "type": "module",
+  "license": "ISC",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint . --report-unused-disable-directives --max-warnings 0",
+    "lint:fix": "eslint . --fix"
+  },
+  "devDependencies": {
+    "@e2e-dev/html-reporter": "^0.0.4",
+    "@e2e-dev/web": "^0.17.2",
+    "@types/node": "catalog:",
+    "e2e": "^0.26.1",
+    "eslint": "^10.7.0",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.63.0"
+  }
+}

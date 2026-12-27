@@ -29,13 +29,21 @@
     "docs:check": "pnpm --filter @runko/docs run check",
     "db:up": "docker compose up -d --wait",
     "db:down": "docker compose down",
-    "test:db": "RUNKO_TEST_POSTGRES_URL=postgres://runko:runko@127.0.0.1:5433/runko RUNKO_TEST_MYSQL_URL=mysql://root:runko@127.0.0.1:3307/runko RUNKO_TEST_MONGO_URL=mongodb://127.0.0.1:27018 pnpm test"
+    "test:db": "RUNKO_TEST_POSTGRES_URL=postgres://runko:runko@127.0.0.1:5433/runko RUNKO_TEST_MYSQL_URL=mysql://root:runko@127.0.0.1:3307/runko RUNKO_TEST_MONGO_URL=mongodb://127.0.0.1:27018 pnpm test",
+    "test:e2e": "node e2e/run-e2e.mjs run",
+    "test:e2e:video": "node e2e/run-e2e.mjs run --video on",
+    "test:e2e:demo": "E2E_MODEL_MODE=demo node e2e/run-e2e.mjs run",
+    "test:e2e:report": "pnpm exec e2e report",
+    "typecheck:e2e": "pnpm --filter @runko/e2e run typecheck"
   },
   "devDependencies": {
     "@changesets/cli": "^2.31.1",
     "@commitlint/cli": "^21.2.1",
     "@commitlint/config-conventional": "^21.2.0",
+    "@e2e-dev/html-reporter": "^0.0.4",
+    "@e2e-dev/web": "^0.17.2",
     "@vitest/coverage-v8": "catalog:",
+    "e2e": "^0.26.1",
     "eslint": "^10.7.0",
     "husky": "^9.1.7",
     "typescript": "^6.0.3",

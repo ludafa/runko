@@ -24,6 +24,9 @@ packages:
   # `pnpm -r build` 扫到它时也不需要等别的包先建好。
   # 同样不带 /*——docs 根自身就是那个成员。
   - "docs"
+  # e2e/：基于 e2e-inc/e2e 的真浏览器黑盒 E2E 套件（只配 typecheck/lint，不配
+  # build/test，避免 `pnpm -r test` 在无浏览器 CI 中误跑）。
+  - "e2e"
 
 # just-bash 的可选依赖（zstd/xz 压缩格式的原生绑定，tar/gzip 之外的小众格式）：
 # 不批准构建脚本——保持"零二进制依赖"（tech-spec §1 原则 1），未安装原生绑定时
