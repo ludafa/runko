@@ -112,6 +112,14 @@ export type {
   GetApiChatConversationsIdStreamQueryResponse,
 } from './types/GetApiChatConversationsIdStream.ts';
 export type {
+  GetApiChatConversationsIdSubagents200,
+  GetApiChatConversationsIdSubagents401,
+  GetApiChatConversationsIdSubagents404,
+  GetApiChatConversationsIdSubagentsPathParams,
+  GetApiChatConversationsIdSubagentsQuery,
+  GetApiChatConversationsIdSubagentsQueryResponse,
+} from './types/GetApiChatConversationsIdSubagents.ts';
+export type {
   GetApiChatConversationsIdTurnsTurnTelemetry200,
   GetApiChatConversationsIdTurnsTurnTelemetry401,
   GetApiChatConversationsIdTurnsTurnTelemetry404,
@@ -300,6 +308,13 @@ export type {
   StartTurnAckModeEnumKey,
   StartTurnAckOkEnumKey,
 } from './types/StartTurnAck.ts';
+export type { SubagentEscalation } from './types/SubagentEscalation.ts';
+export type {
+  SubagentSummary,
+  SubagentSummaryStatusEnumKey,
+} from './types/SubagentSummary.ts';
+export type { SubagentUsage } from './types/SubagentUsage.ts';
+export type { SubagentsList } from './types/SubagentsList.ts';
 export type { TurnTelemetry } from './types/TurnTelemetry.ts';
 export type { TurnTelemetryEvent } from './types/TurnTelemetryEvent.ts';
 export { deleteApiChatConversationsIdQueue } from './clients/deleteApiChatConversationsIdQueue.ts';
@@ -310,6 +325,7 @@ export { getApiChatConversationsId } from './clients/getApiChatConversationsId.t
 export { getApiChatConversationsIdActivity } from './clients/getApiChatConversationsIdActivity.ts';
 export { getApiChatConversationsIdMessages } from './clients/getApiChatConversationsIdMessages.ts';
 export { getApiChatConversationsIdStream } from './clients/getApiChatConversationsIdStream.ts';
+export { getApiChatConversationsIdSubagents } from './clients/getApiChatConversationsIdSubagents.ts';
 export { getApiChatConversationsIdTurnsTurnTelemetry } from './clients/getApiChatConversationsIdTurnsTurnTelemetry.ts';
 export { getApiConsoleOverview } from './clients/getApiConsoleOverview.ts';
 export { getApiGithubRepos } from './clients/getApiGithubRepos.ts';
@@ -348,6 +364,7 @@ export { postChatMessageInputIntentEnum } from './types/PostChatMessageInput.ts'
 export { pushAckOkEnum } from './types/PushAck.ts';
 export { startTurnAckModeEnum } from './types/StartTurnAck.ts';
 export { startTurnAckOkEnum } from './types/StartTurnAck.ts';
+export { subagentSummaryStatusEnum } from './types/SubagentSummary.ts';
 export { abortTurnAckSchema } from './zod/abortTurnAckSchema.ts';
 export { activitySchema } from './zod/activitySchema.ts';
 export { apiErrorSchema } from './zod/apiErrorSchema.ts';
@@ -417,6 +434,13 @@ export {
   getApiChatConversationsIdStreamQueryParamsSchema,
   getApiChatConversationsIdStreamQueryResponseSchema,
 } from './zod/getApiChatConversationsIdStreamSchema.ts';
+export {
+  getApiChatConversationsIdSubagents200Schema,
+  getApiChatConversationsIdSubagents401Schema,
+  getApiChatConversationsIdSubagents404Schema,
+  getApiChatConversationsIdSubagentsPathParamsSchema,
+  getApiChatConversationsIdSubagentsQueryResponseSchema,
+} from './zod/getApiChatConversationsIdSubagentsSchema.ts';
 export {
   getApiChatConversationsIdTurnsTurnTelemetry200Schema,
   getApiChatConversationsIdTurnsTurnTelemetry401Schema,
@@ -582,5 +606,9 @@ export { queuedMessageSchema } from './zod/queuedMessageSchema.ts';
 export { repoSelectorSchema } from './zod/repoSelectorSchema.ts';
 export { skillSummarySchema } from './zod/skillSummarySchema.ts';
 export { startTurnAckSchema } from './zod/startTurnAckSchema.ts';
+export { subagentEscalationSchema } from './zod/subagentEscalationSchema.ts';
+export { subagentSummarySchema } from './zod/subagentSummarySchema.ts';
+export { subagentUsageSchema } from './zod/subagentUsageSchema.ts';
+export { subagentsListSchema } from './zod/subagentsListSchema.ts';
 export { turnTelemetryEventSchema } from './zod/turnTelemetryEventSchema.ts';
 export { turnTelemetrySchema } from './zod/turnTelemetrySchema.ts';

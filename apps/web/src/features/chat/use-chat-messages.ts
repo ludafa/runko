@@ -68,16 +68,25 @@ import {
   streamConversationTail,
 } from './api';
 import { MessageLedger } from './materialize';
-import type { ChatReplayFrame, QueuedMessage } from './schema';
+import type {
+  ChatReplayFrame,
+  LiveSubagentProgress,
+  QueuedMessage,
+} from './schema';
 import {
   frameSeq,
   isMessageFrame,
   isQueueFrame,
   isReconnectFrame,
   isTurnStateFrame,
+  subagentProgressDataSchema,
 } from './schema';
 import type { PendingUserEcho } from './timeline';
-import { findWaitingCallIds } from './timeline';
+import {
+  findWaitingCallIds,
+  findWaitingSubagentCallIds,
+  hasDanglingSubagentWaitCall,
+} from './timeline';
 import type { ChatTransport } from './transport';
 import { useChatTransport } from './transport';
 import {
@@ -204,6 +213,14 @@ export interface UseChatMessagesResult {
    * `findWaitingCallIds`）。这些卡片虽然属于已收尾的轮，却仍然可以答。
    */
   waitingCallIds: ReadonlySet<string>;
+  /** 挂起之后仍在等待子代理完成的调用（`spawn-agent` / `wait-agent`）。 */
+  waitingSubagentCallIds: ReadonlySet<string>;
+  /** 末尾未结清 assistant 消息是否存在悬空 `spawn-agent` / `wait-agent` 调用。 */
+  hasDanglingSubagentWait: boolean;
+  /** 来自直播瞬态 `data-subagent-progress` 帧的实时子代理进度（不污染持久账本）。 */
+  subagentProgressById: ReadonlyMap<string, LiveSubagentProgress>;
+  /** 供外层按需刷新 `/subagents` 的单调版本号（仅在子代理阶段变化、新引用落地或相关停止时递增）。 */
+  subagentRefreshVersion: number;
   /**
    * `submitApproval`/`submitAnswer` 对这些 `callId` 拿回了 `404`——服务端已经不再挂着
    * 它们了（超时了，或者那一轮已经结束）。这份集合经 `TimelineView`/页面传给工具部件
@@ -320,6 +337,21 @@ export function useChatMessages(
     () => findWaitingCallIds(messages),
     [messages],
   );
+  const waitingSubagentCallIds = useMemo(
+    () => findWaitingSubagentCallIds(messages),
+    [messages],
+  );
+  const hasDanglingSubagentWait = useMemo(
+    () => hasDanglingSubagentWaitCall(messages),
+    [messages],
+  );
+  const [subagentProgressById, setSubagentProgressById] = useState<
+    ReadonlyMap<string, LiveSubagentProgress>
+  >(new Map());
+  const [subagentRefreshVersion, setSubagentRefreshVersion] = useState(0);
+  const subagentProgressOrderRef = useRef(0);
+  const subagentPhaseByIdRef = useRef(new Map<string, string>());
+  const hasSeenSubagentRef = useRef(false);
 
   const turnInProgressRef = useRef(initialTurnInProgress);
   /** `queuedMessages` 的 ref 镜像——`MessageLedger` 的 `onTurnEnd` 回调（构造时闭包捕获，见下）要在轮收尾的那一刻读到**当下**的队列长度，不能读被闭包冻住的那一份。 */
@@ -490,6 +522,9 @@ export function useChatMessages(
         turnInProgressRef.current = false;
         setWaitingForModel(false);
         setStatus(statusFromTurnEnd(metadata));
+        if (hasSeenSubagentRef.current) {
+          setSubagentRefreshVersion((v) => v + 1);
+        }
       },
       () => {
         // 起轮那条真实的用户消息刚到（见文件头）——按 FIFO 弹掉最老的那条待发回显。
@@ -542,6 +577,35 @@ export function useChatMessages(
         return;
       }
       if (!isMessageFrame(frame)) {
+        if (frame.chunk.type === 'data-subagent-progress') {
+          const parsed = subagentProgressDataSchema.safeParse(frame.chunk.data);
+          if (parsed.success) {
+            hasSeenSubagentRef.current = true;
+            const data = parsed.data;
+            subagentProgressOrderRef.current += 1;
+            const order = subagentProgressOrderRef.current;
+            const priorPhase = subagentPhaseByIdRef.current.get(
+              data.childConversationId,
+            );
+            subagentPhaseByIdRef.current.set(
+              data.childConversationId,
+              data.phase,
+            );
+            setSubagentProgressById((prev) => {
+              const next = new Map(prev);
+              next.set(data.childConversationId, { data, order });
+              return next;
+            });
+            if (priorPhase !== data.phase) {
+              setSubagentRefreshVersion((v) => v + 1);
+            }
+          }
+          return;
+        }
+        if (frame.chunk.type === 'data-subagent-ref') {
+          hasSeenSubagentRef.current = true;
+          setSubagentRefreshVersion((v) => v + 1);
+        }
         const active = compactionActiveFromChunk(frame.chunk);
         if (active !== undefined) {
           if (active) {
@@ -1009,7 +1073,12 @@ export function useChatMessages(
     }
     setStopping(true);
     postAbortTurn(conversationId)
-      .then(applyQueueSnapshot)
+      .then((queue) => {
+        applyQueueSnapshot(queue);
+        if (hasSeenSubagentRef.current) {
+          setSubagentRefreshVersion((v) => v + 1);
+        }
+      })
       .catch((abortError: unknown) => {
         setStopping(false);
         // 409 = 没有进行中的一轮：这一轮刚好自己收尾了，或另一个标签页已经停了它
@@ -1170,6 +1239,10 @@ export function useChatMessages(
       stopping,
       submittingCallIds: effectiveSubmittingCallIds,
       waitingCallIds,
+      waitingSubagentCallIds,
+      hasDanglingSubagentWait,
+      subagentProgressById,
+      subagentRefreshVersion,
       locallyExpiredCallIds,
       submitApproval,
       submitAnswer,
@@ -1193,6 +1266,10 @@ export function useChatMessages(
       stopping,
       effectiveSubmittingCallIds,
       waitingCallIds,
+      waitingSubagentCallIds,
+      hasDanglingSubagentWait,
+      subagentProgressById,
+      subagentRefreshVersion,
       locallyExpiredCallIds,
       submitApproval,
       submitAnswer,

@@ -158,6 +158,87 @@ components:
       required:
         - installationId
         - repoId
+    SubagentsList:
+      type: object
+      properties:
+        subagents:
+          type: array
+          items:
+            $ref: "#/components/schemas/SubagentSummary"
+      required:
+        - subagents
+    SubagentSummary:
+      type: object
+      properties:
+        childConversationId:
+          type: string
+        parentConversationId:
+          type: string
+        rootConversationId:
+          type: string
+        parentCallId:
+          type: string
+        agentName:
+          type: string
+        depth:
+          type: integer
+          minimum: 0
+        status:
+          type: string
+          enum:
+            - running
+            - awaiting-human
+            - awaiting-parent
+            - completed
+            - failed
+            - aborted
+        usage:
+          $ref: "#/components/schemas/SubagentUsage"
+        summary:
+          type: string
+        escalation:
+          $ref: "#/components/schemas/SubagentEscalation"
+        createdAt:
+          type: number
+        settledAt:
+          type: number
+      required:
+        - childConversationId
+        - parentConversationId
+        - rootConversationId
+        - parentCallId
+        - agentName
+        - depth
+        - status
+        - createdAt
+    SubagentUsage:
+      type: object
+      properties:
+        inputTokens:
+          type: number
+        outputTokens:
+          type: number
+        totalTokens:
+          type: number
+        cachedInputTokens:
+          type: number
+    SubagentEscalation:
+      type: object
+      properties:
+        childCallId:
+          type: string
+        question:
+          type: string
+        options:
+          type: array
+          items:
+            type: string
+        requestedAt:
+          type: number
+      required:
+        - childCallId
+        - question
+        - requestedAt
     ConversationMessagesList:
       type: object
       properties:
@@ -750,6 +831,37 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Conversation"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /api/chat/conversations/{id}/subagents:
+    get:
+      tags:
+        - Chat
+      summary: List subagents spawned by a conversation
+      parameters:
+        - schema:
+            type: string
+            examples: *a2
+          required: true
+          name: id
+          in: path
+      responses:
+        "200":
+          description: Subagents ordered by creation time
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubagentsList"
         "401":
           description: Unauthorized
           content:

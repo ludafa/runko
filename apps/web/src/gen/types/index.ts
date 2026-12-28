@@ -106,6 +106,14 @@ export type {
   GetApiChatConversationsIdStreamQueryResponse,
 } from './GetApiChatConversationsIdStream.ts';
 export type {
+  GetApiChatConversationsIdSubagents200,
+  GetApiChatConversationsIdSubagents401,
+  GetApiChatConversationsIdSubagents404,
+  GetApiChatConversationsIdSubagentsPathParams,
+  GetApiChatConversationsIdSubagentsQuery,
+  GetApiChatConversationsIdSubagentsQueryResponse,
+} from './GetApiChatConversationsIdSubagents.ts';
+export type {
   GetApiChatConversationsIdTurnsTurnTelemetry200,
   GetApiChatConversationsIdTurnsTurnTelemetry401,
   GetApiChatConversationsIdTurnsTurnTelemetry404,
@@ -294,6 +302,13 @@ export type {
   StartTurnAckModeEnumKey,
   StartTurnAckOkEnumKey,
 } from './StartTurnAck.ts';
+export type { SubagentEscalation } from './SubagentEscalation.ts';
+export type {
+  SubagentSummary,
+  SubagentSummaryStatusEnumKey,
+} from './SubagentSummary.ts';
+export type { SubagentUsage } from './SubagentUsage.ts';
+export type { SubagentsList } from './SubagentsList.ts';
 export type { TurnTelemetry } from './TurnTelemetry.ts';
 export type { TurnTelemetryEvent } from './TurnTelemetryEvent.ts';
 export { abortTurnAckOkEnum } from './AbortTurnAck.ts';
@@ -315,3 +330,4 @@ export { postChatMessageInputIntentEnum } from './PostChatMessageInput.ts';
 export { pushAckOkEnum } from './PushAck.ts';
 export { startTurnAckModeEnum } from './StartTurnAck.ts';
 export { startTurnAckOkEnum } from './StartTurnAck.ts';
+export { subagentSummaryStatusEnum } from './SubagentSummary.ts';

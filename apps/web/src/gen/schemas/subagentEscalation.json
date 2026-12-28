@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "properties": {
+    "childCallId": { "type": "string" },
+    "question": { "type": "string" },
+    "options": { "type": "array", "items": { "type": "string" } },
+    "requestedAt": { "type": "number" }
+  },
+  "required": ["childCallId", "question", "requestedAt"],
+  "x-readme-ref-name": "SubagentEscalation"
+}

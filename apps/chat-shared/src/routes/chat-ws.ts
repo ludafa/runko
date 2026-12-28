@@ -9,6 +9,7 @@
  * `WebSocketPair` 一 accept 就能发、没有 `onOpen`。所以真正推帧的那段（`pumpLiveTail`）单独导出，
  * `createChatWsApp` 只是 Node 那种升级方式的包装。设计见 docs/ingress/tech/ws-stream.md §3、§5。
  */
+import type { SubagentLink } from '@runko/agent';
 import type { MiddlewareHandler } from 'hono';
 import { Hono } from 'hono';
 import type { UpgradeWebSocket } from 'hono/ws';
@@ -53,6 +54,9 @@ export interface LiveTailSocket {
 export interface LiveTailInput {
   db: Db;
   runtime: Pick<ConversationRuntime, 'subscribe'>;
+  getSubagent?: (
+    childConversationId: string,
+  ) => Promise<SubagentLink | undefined>;
   conversationId: string;
   userId: string;
   after: number | undefined;
@@ -67,7 +71,17 @@ export async function pumpLiveTail(
   input: LiveTailInput,
 ): Promise<void> {
   const { conversationId, signal } = input;
-  const owned = await getConversation(input.db, conversationId, input.userId);
+  let owned = await getConversation(input.db, conversationId, input.userId);
+  if (owned === undefined && input.getSubagent !== undefined) {
+    const link = await input.getSubagent(conversationId);
+    if (link !== undefined) {
+      owned = await getConversation(
+        input.db,
+        link.rootConversationId,
+        input.userId,
+      );
+    }
+  }
   if (owned === undefined) {
     ws.close(CLOSE_NOT_FOUND, 'not found');
     return;
@@ -110,6 +124,9 @@ export async function pumpLiveTail(
 export interface ChatWsOptions {
   db: Db;
   runtime: Pick<ConversationRuntime, 'subscribe'>;
+  getSubagent?: (
+    childConversationId: string,
+  ) => Promise<SubagentLink | undefined>;
   authMiddleware: MiddlewareHandler<ChatEnv>;
   /** 由 `@hono/node-ws` 造出来的升级处理器。 */
   upgradeWebSocket: UpgradeWebSocket;
@@ -140,6 +157,9 @@ export function createChatWsApp(opts: ChatWsOptions): Hono<ChatEnv> {
           await pumpLiveTail(ws, {
             db: opts.db,
             runtime: opts.runtime,
+            ...(opts.getSubagent !== undefined ?
+              { getSubagent: opts.getSubagent }
+            : {}),
             conversationId,
             userId,
             after,

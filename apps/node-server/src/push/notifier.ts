@@ -71,6 +71,10 @@ export interface ApprovalPendingInput {
    * 值**在同一处**决定，不会各读一遍环境变量然后悄悄对不上（技术方案 §8）。
    */
   timeoutMs: number;
+  /** 审批冒泡自子会话时，用于在场抑制与点击跳转回父会话。 */
+  parentConversationId?: string;
+  /** 子代理角色名（仅用于展示文案）。 */
+  agentName?: string;
 }
 
 export interface QuestionPendingInput {
@@ -78,12 +82,16 @@ export interface QuestionPendingInput {
   userId: string;
   question: string;
   timeoutMs: number;
+  parentConversationId?: string;
+  agentName?: string;
 }
 
 export interface TurnSettledNotifyInput {
   conversationId: string;
   userId: string;
   status: TurnEndStatus;
+  parentConversationId?: string;
+  agentName?: string;
 }
 
 export interface ChatNotifier {
@@ -195,6 +203,8 @@ export function createChatNotifier(deps: ChatNotifierDeps): ChatNotifier {
     ttlSeconds?: number,
     /** 审批类才有：带上它，通知上就会挂出裁决按钮（`APPROVAL_ACTIONS`）。 */
     callId?: string,
+    /** 子会话通知点击跳转回父会话，按钮仍打向子会话 `conversationId`。 */
+    urlConversationId?: string,
   ): void {
     const payload: PushPayload = {
       v: 1,
@@ -202,7 +212,7 @@ export function createChatNotifier(deps: ChatNotifierDeps): ChatNotifier {
       conversationId,
       title,
       body,
-      url: `/chat/${conversationId}`,
+      url: `/chat/${urlConversationId ?? conversationId}`,
       tag: tagFor(kind, conversationId),
       sticky: STICKY[kind],
       ...(callId !== undefined ? { callId, actions: APPROVAL_ACTIONS } : {}),
@@ -239,53 +249,70 @@ export function createChatNotifier(deps: ChatNotifierDeps): ChatNotifier {
   return {
     approvalPending(input) {
       guard('approvalPending', async () => {
+        const targetConversationId =
+          input.parentConversationId ?? input.conversationId;
         const title = await prepare(
           'approval',
-          input.conversationId,
+          targetConversationId,
           input.userId,
         );
         if (title === undefined) {
           return;
         }
+        const label =
+          input.agentName !== undefined ?
+            `${title}（子代理 ${input.agentName}）`
+          : title;
         dispatch(
           'approval',
           input.conversationId,
           input.userId,
           '等你批准',
-          `${title} · ${describeToolCall(input.toolName, input.input)}`,
+          `${label} · ${describeToolCall(input.toolName, input.input)}`,
           // 向下取整：宁可比审批超时早一点失效，也不要晚一点。
           Math.max(1, Math.floor(input.timeoutMs / 1000)),
           input.callId,
+          targetConversationId,
         );
       });
     },
 
     questionPending(input) {
       guard('questionPending', async () => {
+        const targetConversationId =
+          input.parentConversationId ?? input.conversationId;
         const title = await prepare(
           'question',
-          input.conversationId,
+          targetConversationId,
           input.userId,
         );
         if (title === undefined) {
           return;
         }
+        const label =
+          input.agentName !== undefined ?
+            `${title}（子代理 ${input.agentName}）`
+          : title;
         dispatch(
           'question',
           input.conversationId,
           input.userId,
           'agent 有话问你',
-          `${title} · ${truncate(input.question, MAX_QUESTION)}`,
+          `${label} · ${truncate(input.question, MAX_QUESTION)}`,
           Math.max(1, Math.floor(input.timeoutMs / 1000)),
+          undefined,
+          targetConversationId,
         );
       });
     },
 
     turnSettled(input) {
       guard('turnSettled', async () => {
+        const targetConversationId =
+          input.parentConversationId ?? input.conversationId;
         const kind: PushKind =
           input.status === 'completed' ? 'turn-done' : 'turn-failed';
-        const title = await prepare(kind, input.conversationId, input.userId);
+        const title = await prepare(kind, targetConversationId, input.userId);
         if (title === undefined) {
           return;
         }
@@ -303,13 +330,20 @@ export function createChatNotifier(deps: ChatNotifierDeps): ChatNotifier {
           return;
         }
 
+        const label =
+          input.agentName !== undefined ?
+            `${title}（子代理 ${input.agentName}）`
+          : title;
         const text = TURN_END_TEXT[input.status];
         dispatch(
           kind,
           input.conversationId,
           input.userId,
           text.title,
-          text.suffix === undefined ? title : `${title} · ${text.suffix}`,
+          text.suffix === undefined ? label : `${label} · ${text.suffix}`,
+          undefined,
+          undefined,
+          targetConversationId,
         );
       });
     },

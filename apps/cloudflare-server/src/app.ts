@@ -133,9 +133,10 @@ export function createApp(log: Logger = createLogger()): Hono<WorkerEnv> {
     c.json({ enabled: false, publicKey: null }),
   );
 
-  app.get(WS_ROUTE, (c) =>
-    handleLiveTailSocket(c, subAppsFor(c.env, log).backend.runtime, log),
-  );
+  app.get(WS_ROUTE, (c) => {
+    const { backend } = subAppsFor(c.env, log);
+    return handleLiveTailSocket(c, backend.runtime, log, backend.getSubagent);
+  });
 
   app.all('/api/chat/*', (c) =>
     subAppsFor(c.env, log).chat.fetch(c.req.raw, c.env, c.executionCtx),

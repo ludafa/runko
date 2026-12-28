@@ -5,6 +5,7 @@ import { createChatWsApp } from '@runko-chat/shared/routes/chat-ws';
 import { createExampleRoutes } from '@runko-chat/shared/routes/example';
 import { cors } from 'hono/cors';
 
+import { createChatPersistence } from './agent/persistence.js';
 import { db } from './db/instance.js';
 import { requireAuth } from './middleware/auth.js';
 import { authApp } from './routes/auth.js';
@@ -62,11 +63,14 @@ app.route('/', takeoverApp);
 app.get('/health', (c) => c.json({ ok: true }));
 
 app.route('/', authApp);
+const wsSubagents = createChatPersistence(db).subagents;
 app.route(
   '/',
   createChatWsApp({
     db,
     runtime: chatRuntime,
+    getSubagent: (childConversationId) =>
+      wsSubagents?.get(childConversationId) ?? Promise.resolve(undefined),
     authMiddleware: requireAuth,
     upgradeWebSocket,
   }),

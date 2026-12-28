@@ -453,14 +453,46 @@ function DetailPanel({
   );
 }
 
+function formatSubagentTokensSummary(
+  subagentUsage: Usage | undefined,
+): string | undefined {
+  if (subagentUsage === undefined) {
+    return undefined;
+  }
+  const total =
+    subagentUsage.totalTokens ??
+    ((
+      subagentUsage.inputTokens !== undefined ||
+      subagentUsage.outputTokens !== undefined
+    ) ?
+      (subagentUsage.inputTokens ?? 0) + (subagentUsage.outputTokens ?? 0)
+    : undefined);
+  if (total === undefined) {
+    return undefined;
+  }
+  const breakdown: string[] = [];
+  if (subagentUsage.inputTokens !== undefined) {
+    breakdown.push(`输入 ${count(subagentUsage.inputTokens)}`);
+  }
+  if (subagentUsage.outputTokens !== undefined) {
+    breakdown.push(`输出 ${count(subagentUsage.outputTokens)}`);
+  }
+  return breakdown.length > 0 ?
+      `${count(total)} tokens（${breakdown.join(' · ')}）`
+    : `${count(total)} tokens`;
+}
+
 export function TurnStatsButton({
   usage,
+  subagentUsage,
   durationMs,
   toolDurationMs,
   conversationId,
   turn,
 }: {
   usage: Usage;
+  /** 本轮派生子代理累计消耗的 token（仅展示汇总，不混入父上下文水位）。 */
+  subagentUsage?: Usage;
   /** 全 turn 墙钟耗时（`RunkoMessageMetadata.durationMs`，`@runko/core` loop 的 `finalizeTurn` 写入）——旧记录（字段引入前落盘）没有，概览就不显示这一段。 */
   durationMs?: number;
   /** 本轮工具执行墙钟（`RunkoMessageMetadata.toolDurationMs`，并行批区间并集）——`durationMs - toolDurationMs` 即 agent（模型思考/往返）时间。 */
@@ -473,6 +505,7 @@ export function TurnStatsButton({
   const [panel, setPanel] = useState<PanelState>({ phase: 'idle' });
 
   const rows = overviewRows(usage, durationMs, toolDurationMs);
+  const subagentTokensSummary = formatSubagentTokensSummary(subagentUsage);
 
   const handleOpenChange = (next: boolean): void => {
     setOpen(next);
@@ -538,7 +571,7 @@ export function TurnStatsButton({
           <div className="grid gap-4">
             <div className="space-y-1.5">
               <SectionHeading>概览</SectionHeading>
-              {rows.length > 0 ?
+              {rows.length > 0 || subagentTokensSummary !== undefined ?
                 <div className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1 font-mono text-xs tabular-nums">
                   {rows.map((row) => (
                     <Fragment key={row.label}>
@@ -546,6 +579,14 @@ export function TurnStatsButton({
                       <span>{row.value}</span>
                     </Fragment>
                   ))}
+                  {subagentTokensSummary !== undefined && (
+                    <Fragment>
+                      <span className="text-muted-foreground">子代理</span>
+                      <span data-testid="turn-stats-subagent-tokens">
+                        {subagentTokensSummary}
+                      </span>
+                    </Fragment>
+                  )}
                 </div>
               : <p className="text-muted-foreground text-xs">本轮结束</p>}
             </div>

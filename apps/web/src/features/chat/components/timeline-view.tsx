@@ -11,6 +11,8 @@ import {
 import { Message, MessageContent } from '@/components/ai-elements/message';
 import { Shimmer } from '@/components/ai-elements/shimmer';
 
+import type { LiveSubagentProgress, SubagentSummary } from '../schema';
+import { extractSubagentCardsByMessage } from '../subagents';
 import type { PendingUserEcho } from '../timeline';
 import { buildRenderEntries } from '../timeline';
 import { MessageEntry } from './message-entry';
@@ -26,6 +28,9 @@ function noopDecision(): void {
 // `buildRenderEntries`'s `useMemo` on every render.
 const EMPTY_ECHOES: readonly PendingUserEcho[] = [];
 const EMPTY_CALL_ID_SET: ReadonlySet<string> = new Set();
+const EMPTY_SUBAGENTS: readonly SubagentSummary[] = [];
+const EMPTY_SUBAGENT_PROGRESS: ReadonlyMap<string, LiveSubagentProgress> =
+  new Map();
 
 /**
  * 消息已经发出去、这一轮的**第一帧还没到**时，AI 侧的等待占位。
@@ -90,6 +95,14 @@ export function TimelineView({
   locallyExpiredCallIds = EMPTY_CALL_ID_SET,
   turnInProgress = true,
   waitingCallIds = EMPTY_CALL_ID_SET,
+  waitingSubagentCallIds = EMPTY_CALL_ID_SET,
+  subagents = EMPTY_SUBAGENTS,
+  subagentProgressById = EMPTY_SUBAGENT_PROGRESS,
+  lastFetchedProgressOrder = 0,
+  openSubagentDrawerId,
+  onToggleSubagentDrawer,
+  onRefreshSubagents,
+  previewApprovalMessagesById,
   awaitingFirstEvent = false,
   waitingForModel = false,
   compacting = false,
@@ -107,6 +120,18 @@ export function TimelineView({
   turnInProgress?: boolean;
   /** [挂起](../../../../../../docs/terms.md)之后还在等人答的调用（`useChatMessages` 的同名字段）——这些卡片不按「所属轮已收尾」判失效。缺省为空。 */
   waitingCallIds?: ReadonlySet<string>;
+  /** 挂起之后仍在等待子代理完成的调用（`spawn-agent` / `wait-agent`）。 */
+  waitingSubagentCallIds?: ReadonlySet<string>;
+  /** `GET /api/chat/conversations/:id/subagents` 返回的子代理摘要列表。 */
+  subagents?: readonly SubagentSummary[];
+  /** 来自直播瞬态帧 `data-subagent-progress` 的实时进度映射。 */
+  subagentProgressById?: ReadonlyMap<string, LiveSubagentProgress>;
+  /** 最近一次拉取 `/subagents` 快照时的进度单调序。 */
+  lastFetchedProgressOrder?: number;
+  openSubagentDrawerId?: string;
+  onToggleSubagentDrawer?: (childConversationId: string) => void;
+  onRefreshSubagents?: () => void;
+  previewApprovalMessagesById?: ReadonlyMap<string, readonly RunkoUIMessage[]>;
   /** 消息已发出、这一轮的第一帧还没到（`useChatMessages` 的同名字段）——为真时在时间线末尾摆一个 AI 侧的等待占位，见 `AwaitingFirstEventMessage`。缺省 `false`。 */
   awaitingFirstEvent?: boolean;
   /** 一轮进行中正在等待模型产出下一段可见内容——为真时在时间线末尾摆紧凑「思考中…」占位。缺省 `false`。 */
@@ -124,6 +149,16 @@ export function TimelineView({
   const entries = useMemo(
     () => buildRenderEntries(messages, pendingUserEchoes),
     [messages, pendingUserEchoes],
+  );
+  const { cardsByMessageId: subagentCardsByMessageId } = useMemo(
+    () =>
+      extractSubagentCardsByMessage({
+        messages,
+        summaries: subagents,
+        progressById: subagentProgressById,
+        lastFetchedProgressOrder,
+      }),
+    [messages, subagents, subagentProgressById, lastFetchedProgressOrder],
   );
 
   /**
@@ -202,6 +237,12 @@ export function TimelineView({
                 turnInProgress && !settledMessageIds.has(entry.message.id)
               }
               waitingCallIds={waitingCallIds}
+              waitingSubagentCallIds={waitingSubagentCallIds}
+              subagentCards={subagentCardsByMessageId.get(entry.message.id)}
+              openSubagentDrawerId={openSubagentDrawerId}
+              onToggleSubagentDrawer={onToggleSubagentDrawer}
+              onRefreshSubagents={onRefreshSubagents}
+              previewApprovalMessagesById={previewApprovalMessagesById}
               onSubmitApproval={onSubmitApproval}
               onSubmitAnswer={onSubmitAnswer}
               conversationId={conversationId}

@@ -5,6 +5,9 @@
  * 所以会话对象在状态变化时把它们回写到这张表（`conversation_live`），列表只读这张表。
  * 详情页只看一个会话，直接问会话对象。
  */
+import type { SubagentLinkStore } from '@runko/agent';
+import { kyselyPersistence } from '@runko/persist-kysely';
+import type { Db } from '@runko-chat/shared/db/schema';
 import type { ConversationLiveState } from '@runko-chat/shared/routes/chat';
 import type { QueuedMessage } from '@runko-chat/shared/schemas/chat';
 import type { Kysely } from 'kysely';
@@ -31,6 +34,36 @@ const CONVERSATION_LIVE_DDL = `CREATE TABLE "conversation_live" (
   "updated_at" integer NOT NULL
 )`;
 
+const SUBAGENT_LINKS_DDL = [
+  `CREATE TABLE IF NOT EXISTS "agent_subagent_links" (
+  "child_conversation_id" varchar(255) NOT NULL,
+  "parent_conversation_id" varchar(255) NOT NULL,
+  "root_conversation_id" varchar(255) NOT NULL,
+  "parent_call_id" varchar(255) NOT NULL,
+  "agent_name" varchar(255) NOT NULL,
+  "depth" integer NOT NULL,
+  "status" varchar(32) NOT NULL,
+  "escalation" text,
+  "usage" text,
+  "summary" text,
+  "created_at" integer NOT NULL,
+  "settled_at" integer,
+  CONSTRAINT "agent_subagent_links_pk" PRIMARY KEY ("child_conversation_id")
+)`,
+  `CREATE INDEX IF NOT EXISTS "agent_subagent_links_parent_call_idx" ON "agent_subagent_links" ("parent_conversation_id", "parent_call_id")`,
+  `CREATE INDEX IF NOT EXISTS "agent_subagent_links_parent_created_idx" ON "agent_subagent_links" ("parent_conversation_id", "created_at")`,
+  `CREATE INDEX IF NOT EXISTS "agent_subagent_links_root_status_idx" ON "agent_subagent_links" ("root_conversation_id", "status")`,
+];
+
+/** 构造落在共享 D1 上的 `SubagentLinkStore`（跨会话对象共享同一份父子关系表）。 */
+export function sharedSubagentLinkStore(db: Db): SubagentLinkStore {
+  const store = kyselyPersistence(db, { flavor: 'sqlite' }).subagents;
+  if (store === undefined) {
+    throw new Error('kyselyPersistence did not provide a subagents store');
+  }
+  return store;
+}
+
 /**
  * Cloudflare 版独有的表的 Kysely 迁移。D1 上不跑迁移器：`scripts/generate-d1-migrations.ts` 把它们
  * 与共用层的迁移一起跑、导出成 SQL 文件。改表就往这里加一段（名字以 `cf_` 开头、编号往后排）
@@ -40,6 +73,13 @@ export const CLOUDFLARE_MIGRATIONS: Record<string, Migration> = {
   cf_001_conversation_live: {
     up: async (db) => {
       await sql.raw(CONVERSATION_LIVE_DDL).execute(db);
+    },
+  },
+  cf_002_subagent_links: {
+    up: async (db) => {
+      for (const ddl of SUBAGENT_LINKS_DDL) {
+        await sql.raw(ddl).execute(db);
+      }
     },
   },
 };

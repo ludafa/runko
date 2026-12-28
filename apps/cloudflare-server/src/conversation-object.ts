@@ -16,6 +16,9 @@ import type {
   EnqueueResult,
   QueuedInput,
   RuntimeCompactOptions,
+  SubagentDispatcher,
+  SubagentLink,
+  SubagentLinkStore,
   SubmittedDecision,
   TurnInput,
 } from '@runko/agent';
@@ -59,8 +62,9 @@ import {
 import { DurableObject } from 'cloudflare:workers';
 
 import { authFor, getGithubUserToken } from './auth.js';
+import { stubFor } from './backend.js';
 import { chatDb } from './db/instance.js';
-import { writeLiveState } from './db/live-state.js';
+import { sharedSubagentLinkStore, writeLiveState } from './db/live-state.js';
 import type { Env } from './env.js';
 import { cloudflareSandboxEnabled, textEnv } from './env.js';
 import type { CloudflareProviderDeps } from './sandbox/cloudflare-provider.js';
@@ -101,6 +105,7 @@ export class ConversationObject extends DurableObject<Env> {
   readonly #log: Logger;
   readonly #sandbox: CloudflareProviderDeps | undefined;
   readonly #decisions: ReturnType<typeof kyselyPersistence>['decisions'];
+  readonly #subagents: SubagentLinkStore;
   /** 这个会话的沙盒名与档位（预热用），第一次用到时从 D1 读一次。 */
   #meta:
     Promise<{ provider: string; sandboxName: string } | undefined> | undefined;
@@ -114,6 +119,7 @@ export class ConversationObject extends DurableObject<Env> {
     const text: EnvLike = textEnv(env);
     this.#log = createLogger();
     this.#db = chatDb(env.DB);
+    this.#subagents = sharedSubagentLinkStore(this.#db);
     const idleTimeoutMs = resolveIdleTimeoutMs(text);
 
     migrateSnapshotStore(ctx.storage);
@@ -156,10 +162,46 @@ export class ConversationObject extends DurableObject<Env> {
       this.#scheduleSync(event.conversationId);
     };
 
+    const subagentDispatcher: SubagentDispatcher = {
+      launchChild: async (link, input) => {
+        const result = await stubFor(env, link.childConversationId).enqueue(
+          link.childConversationId,
+          input,
+        );
+        if (result.mode !== 'rejected') {
+          return;
+        }
+        await this.#subagents.updateStatus(link.childConversationId, {
+          status: 'failed',
+          escalation: undefined,
+          summary: result.message,
+          settledAt: Date.now(),
+        });
+        await this.#host.runtime.notifySubagentSettled(
+          link.parentConversationId,
+          link.childConversationId,
+        );
+      },
+      notifyParent: async (parentConversationId, childConversationId) => {
+        await stubFor(env, parentConversationId).onSubagentSettled(
+          parentConversationId,
+          childConversationId,
+        );
+      },
+      stopChild: async (childConversationId, reason) => {
+        await stubFor(env, childConversationId).abort(
+          childConversationId,
+          reason,
+        );
+      },
+    };
+
     this.#host = createDurableObjectRuntime(ctx, {
       agent: defineAgent({ model: PLACEHOLDER_MODEL }),
       logger: this.#log,
       prepareTurn: assembly.prepareTurn,
+      subagents: this.#subagents,
+      subagentDispatcher,
       hooks: mergeHooks(assembly.hooks, {
         onTurnStart: sync,
         onTurnSettled: (event) => {
@@ -192,8 +234,8 @@ export class ConversationObject extends DurableObject<Env> {
     return result;
   }
 
-  async abort(conversationId: string): Promise<boolean> {
-    const aborted = await this.#runtime.abort(conversationId);
+  async abort(conversationId: string, reason?: string): Promise<boolean> {
+    const aborted = await this.#runtime.abort(conversationId, reason);
     this.#scheduleSync(conversationId);
     return aborted;
   }
@@ -289,6 +331,22 @@ export class ConversationObject extends DurableObject<Env> {
 
   listPendingDecisions(conversationId: string): Promise<DecisionRecord[]> {
     return this.#decisions.listPending(conversationId);
+  }
+
+  async listSubagents(conversationId: string): Promise<SubagentLink[]> {
+    await this.#host.ready;
+    return this.#runtime.listSubagents(conversationId);
+  }
+
+  async onSubagentSettled(
+    parentConversationId: string,
+    childConversationId: string,
+  ): Promise<void> {
+    await this.#host.onSubagentSettled(
+      parentConversationId,
+      childConversationId,
+    );
+    this.#scheduleSync(parentConversationId);
   }
 
   async liveState(conversationId: string): Promise<ConversationLiveState> {
@@ -417,6 +475,11 @@ export class ConversationObject extends DurableObject<Env> {
       try {
         do {
           this.#syncAgain = false;
+          // 子会话不在 `conversations` 表中，`conversation_live` 有外键约束，跳过回写。
+          const link = await this.#subagents.get(conversationId);
+          if (link !== undefined) {
+            continue;
+          }
           const live = await this.liveState(conversationId);
           await writeLiveState(this.#db, conversationId, live);
         } while (this.#syncAgain);

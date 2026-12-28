@@ -90,6 +90,7 @@ interface BashCall {
 function extractBashCall(
   toolName: string,
   input: JsonValue,
+  defaultCwd?: string,
 ): BashCall | undefined {
   if (toolName !== BASH_TOOL_NAME) {
     return undefined;
@@ -101,17 +102,26 @@ function extractBashCall(
   if (typeof command !== 'string') {
     return undefined;
   }
-  const cwd = input.cwd;
-  return { command, cwd: typeof cwd === 'string' ? cwd : null };
+  const rawCwd = typeof input.cwd === 'string' ? input.cwd : undefined;
+  const cwd =
+    rawCwd !== undefined && rawCwd.length > 0 ? rawCwd : (defaultCwd ?? null);
+  return { command, cwd };
 }
 
 /**
  * 这次调用的分段键（去重后）。返回 `undefined` = **不能分段**（非 bash 工具、
  * 入参形状不符、或 `splitCommand` 认怂），调用方必须退回整串键——绝不可把它当成
  * 「没有段 = 放行」。
+ *
+ * 传入 `defaultCwd`（如本地沙盒的 `'/'`）时，未填或空串 `cwd` 会归一化到该目录，
+ * 使省略 `cwd` 与显式传入默认目录的同一命令命中同一分段键。
  */
-function segmentKeys(toolName: string, input: JsonValue): string[] | undefined {
-  const call = extractBashCall(toolName, input);
+function segmentKeys(
+  toolName: string,
+  input: JsonValue,
+  defaultCwd?: string,
+): string[] | undefined {
+  const call = extractBashCall(toolName, input, defaultCwd);
   if (call === undefined) {
     return undefined;
   }
@@ -137,7 +147,8 @@ function segmentKeys(toolName: string, input: JsonValue): string[] | undefined {
  * 记一条会话级放行（人点「会话内都允许」时，routes/chat.ts 经 `resolveReview` 调）。
  * `userId` = 审批人。幂等（PK 冲突即忽略）。
  *
- * 拆得动的 bash 记 N 行分段键，其余（非 bash、形状不符、拆不动）记 1 行整串键。
+ * 拆得动的 bash 记 N 行分段键（可选 `defaultCwd` 仅归一化分段键的缺省 `cwd`），
+ * 其余（非 bash、形状不符、拆不动）记 1 行整串键。
  */
 export async function grantConversationApproval(
   db: Db,
@@ -145,8 +156,11 @@ export async function grantConversationApproval(
   userId: string,
   toolName: string,
   input: JsonValue,
+  defaultCwd?: string,
 ): Promise<void> {
-  const keys = segmentKeys(toolName, input) ?? [grantKey(toolName, input)];
+  const keys = segmentKeys(toolName, input, defaultCwd) ?? [
+    grantKey(toolName, input),
+  ];
   const createdAt = Date.now();
   await db
     .insertInto('conversation_grants')
@@ -162,28 +176,14 @@ export async function grantConversationApproval(
     .execute();
 }
 
-/**
- * 这次调用是否已被会话级授权（`onApproval` 分类前先查它）。`userId` = 本轮发起者。
- *
- * 两条命中路径，取并集（一次 `IN` 查询同时覆盖，不做 N 次往返）：
- *
- * 1. **整串键命中** —— 非 bash 工具、拆不动的 bash，以及本功能上线**前**落下的
- *    历史授权行（向后兼容，无需迁移回填）。
- * 2. **全部分段键命中** —— 拆得动的 bash：每一段都记过才放行；有任何一段是新的
- *    就返回 false、照常弹卡片。
- */
-export async function hasConversationGrant(
+async function hasGrantInConversation(
   db: Db,
   conversationId: string,
   userId: string,
-  toolName: string,
-  input: JsonValue,
+  wholeKey: string,
+  segKeys: readonly string[] | undefined,
+  candidates: readonly string[],
 ): Promise<boolean> {
-  const wholeKey = grantKey(toolName, input);
-  const segKeys = segmentKeys(toolName, input);
-  const candidates =
-    segKeys === undefined ? [wholeKey] : [wholeKey, ...segKeys];
-
   const rows = await db
     .selectFrom('conversation_grants')
     .select('grant_key')
@@ -200,6 +200,75 @@ export async function hasConversationGrant(
     return false;
   }
   return segKeys.every((key) => matched.has(key));
+}
+
+/**
+ * 这次调用是否已被会话级授权（`onApproval` 分类前先查它）。`userId` = 本轮发起者。
+ *
+ * 两条命中路径，取并集（一次 `IN` 查询同时覆盖，不做 N 次往返）：
+ *
+ * 1. **整串键命中** —— 非 bash 工具、拆不动的 bash，以及本功能上线**前**落下的
+ *    历史授权行（向后兼容，无需迁移回填）。
+ * 2. **全部分段键命中** —— 拆得动的 bash：每一段都记过才放行；有任何一段是新的
+ *    就返回 false、照常弹卡片。
+ *
+ * 子会话可传入 `fallbackConversationIds`（通常是 `[parentConversationId, rootConversationId]`）：
+ * 先查自身，未命中再只读回查父/根会话；子内新增授权仍只写入子会话自身。
+ * 可选 `defaultCwd`（如本地沙盒的 `'/'`）仅用于归一化分段键的缺省 `cwd`，`wholeKey` 不变。
+ */
+export async function hasConversationGrant(
+  db: Db,
+  conversationId: string,
+  userId: string,
+  toolName: string,
+  input: JsonValue,
+  fallbackConversationIds?: readonly string[],
+  defaultCwd?: string,
+): Promise<boolean> {
+  const wholeKey = grantKey(toolName, input);
+  const segKeys = segmentKeys(toolName, input, defaultCwd);
+  const candidates =
+    segKeys === undefined ? [wholeKey] : [wholeKey, ...segKeys];
+
+  if (
+    await hasGrantInConversation(
+      db,
+      conversationId,
+      userId,
+      wholeKey,
+      segKeys,
+      candidates,
+    )
+  ) {
+    return true;
+  }
+  if (
+    fallbackConversationIds === undefined ||
+    fallbackConversationIds.length === 0
+  ) {
+    return false;
+  }
+
+  const visited = new Set<string>([conversationId]);
+  for (const fallbackId of fallbackConversationIds) {
+    if (visited.has(fallbackId)) {
+      continue;
+    }
+    visited.add(fallbackId);
+    if (
+      await hasGrantInConversation(
+        db,
+        fallbackId,
+        userId,
+        wholeKey,
+        segKeys,
+        candidates,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** 清空某会话的全部授权（所有用户）。删会话、或者「重置本会话授权」都走它——没有外键级联替你做这件事。 */

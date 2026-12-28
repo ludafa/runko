@@ -6,6 +6,7 @@ export { getApiChatConversationsId } from './getApiChatConversationsId.ts';
 export { getApiChatConversationsIdActivity } from './getApiChatConversationsIdActivity.ts';
 export { getApiChatConversationsIdMessages } from './getApiChatConversationsIdMessages.ts';
 export { getApiChatConversationsIdStream } from './getApiChatConversationsIdStream.ts';
+export { getApiChatConversationsIdSubagents } from './getApiChatConversationsIdSubagents.ts';
 export { getApiChatConversationsIdTurnsTurnTelemetry } from './getApiChatConversationsIdTurnsTurnTelemetry.ts';
 export { getApiConsoleOverview } from './getApiConsoleOverview.ts';
 export { getApiGithubRepos } from './getApiGithubRepos.ts';

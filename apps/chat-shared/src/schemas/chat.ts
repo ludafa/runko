@@ -513,3 +513,58 @@ export const TurnTelemetrySchema = z
   .openapi('TurnTelemetry');
 
 export type TurnTelemetryDto = z.infer<typeof TurnTelemetrySchema>;
+
+export const SubagentStatusSchema = z.enum([
+  'running',
+  'awaiting-human',
+  'awaiting-parent',
+  'completed',
+  'failed',
+  'aborted',
+]);
+
+export const SubagentUsageSchema = z
+  .object({
+    inputTokens: z.number().optional(),
+    outputTokens: z.number().optional(),
+    totalTokens: z.number().optional(),
+    cachedInputTokens: z.number().optional(),
+  })
+  .openapi('SubagentUsage');
+
+export const SubagentEscalationSchema = z
+  .object({
+    childCallId: z.string(),
+    question: z.string(),
+    options: z.array(z.string()).optional(),
+    requestedAt: z.number(),
+  })
+  .openapi('SubagentEscalation');
+
+export const SubagentSummarySchema = z
+  .object({
+    childConversationId: z.string(),
+    parentConversationId: z.string(),
+    rootConversationId: z.string(),
+    parentCallId: z.string(),
+    agentName: z.string(),
+    depth: z.number().int().nonnegative(),
+    status: SubagentStatusSchema,
+    usage: SubagentUsageSchema.optional(),
+    summary: z.string().optional(),
+    escalation: SubagentEscalationSchema.optional(),
+    createdAt: z.number(),
+    settledAt: z.number().optional(),
+  })
+  .openapi('SubagentSummary');
+
+export type SubagentSummaryDto = z.infer<typeof SubagentSummarySchema>;
+
+/** `GET /api/chat/conversations/{id}/subagents` 的 200 响应。 */
+export const SubagentsListSchema = z
+  .object({
+    subagents: z.array(SubagentSummarySchema),
+  })
+  .openapi('SubagentsList');
+
+export type SubagentsListDto = z.infer<typeof SubagentsListSchema>;

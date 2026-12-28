@@ -143,19 +143,50 @@ export function summarizeJson(value: unknown): string {
 
 const NO_WAITING_CALLS: ReadonlySet<string> = new Set();
 
+const SUBAGENT_WAIT_TOOL_NAMES = new Set(['spawn-agent', 'wait-agent']);
+
+export function isSubagentWaitTool(part: RunkoToolPart): boolean {
+  return SUBAGENT_WAIT_TOOL_NAMES.has(toolPartName(part));
+}
+
+function isAwaitingSubagent(part: RunkoToolPart): boolean {
+  if (!isSubagentWaitTool(part)) {
+    return false;
+  }
+  if (part.state === 'approval-responded') {
+    return part.approval.approved;
+  }
+  return part.state === 'input-available';
+}
+
 /**
  * 部件还停在等人的状态，与 `@runko/core` 的 `pendingCallIds` 认的一致：`approval-responded`
  * 只有批准了才算（被拒的不会再执行）。
  *
+ * `spawn-agent` / `wait-agent` 处于 `input-available` 时属于等待子代理完成，不归入等人。
  * 不直接 import 那个函数：web 只从 core 拿类型，引一个运行时函数会把整个 core 打进前端包。
  */
 function isAwaitingHuman(part: RunkoToolPart): boolean {
+  if (isAwaitingSubagent(part)) {
+    return false;
+  }
   if (part.state === 'approval-responded') {
     return part.approval.approved;
   }
   return (
     part.state === 'approval-requested' || part.state === 'input-available'
   );
+}
+
+function lastTurnEndMessage(
+  messages: readonly RunkoUIMessage[],
+): RunkoUIMessage | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index]?.metadata?.status !== undefined) {
+      return messages[index];
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -171,13 +202,7 @@ function isAwaitingHuman(part: RunkoToolPart): boolean {
 export function findWaitingCallIds(
   messages: readonly RunkoUIMessage[],
 ): ReadonlySet<string> {
-  let turnEnd: RunkoUIMessage | undefined;
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    if (messages[index]?.metadata?.status !== undefined) {
-      turnEnd = messages[index];
-      break;
-    }
-  }
+  const turnEnd = lastTurnEndMessage(messages);
   const metadata = turnEnd?.metadata;
   if (turnEnd === undefined || metadata?.status !== 'suspended') {
     return NO_WAITING_CALLS;
@@ -194,6 +219,54 @@ export function findWaitingCallIds(
     }
   }
   return waiting;
+}
+
+/** 挂起之后仍在等待子代理完成的调用 ID（`spawn-agent` / `wait-agent`）。 */
+export function findWaitingSubagentCallIds(
+  messages: readonly RunkoUIMessage[],
+): ReadonlySet<string> {
+  const turnEnd = lastTurnEndMessage(messages);
+  const metadata = turnEnd?.metadata;
+  if (turnEnd === undefined || metadata?.status !== 'suspended') {
+    return NO_WAITING_CALLS;
+  }
+  const listed = new Set(metadata.suspended?.callIds);
+  const waiting = new Set<string>();
+  for (const part of turnEnd.parts) {
+    if (
+      isRunkoToolPart(part) &&
+      listed.has(part.toolCallId) &&
+      isAwaitingSubagent(part)
+    ) {
+      waiting.add(part.toolCallId);
+    }
+  }
+  return waiting;
+}
+
+/** 当前未结清的末尾 assistant 消息是否存在悬空 `spawn-agent` / `wait-agent` 调用。 */
+export function hasDanglingSubagentWaitCall(
+  messages: readonly RunkoUIMessage[],
+): boolean {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message === undefined || message.role !== 'assistant') {
+      continue;
+    }
+    const status = message.metadata?.status;
+    if (status !== undefined) {
+      return (
+        status === 'suspended' &&
+        message.parts.some(
+          (part) => isRunkoToolPart(part) && isAwaitingSubagent(part),
+        )
+      );
+    }
+    return message.parts.some(
+      (part) => isRunkoToolPart(part) && isAwaitingSubagent(part),
+    );
+  }
+  return false;
 }
 
 // ---- 工具耗时（`data-tool-timing`，见 `@runko/core` 的 `state.ts`——它会落盘，

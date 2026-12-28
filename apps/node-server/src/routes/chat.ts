@@ -139,7 +139,19 @@ async function forwardToHolder(
   }
   // 先确认这条会话是调用者自己的，再决定转不转：不是他的就别占着一次跨副本往返，
   // 让本副本照常答 404（持有者那边也会再查一遍，这里只是别白跑一趟）。
-  const owned = await getConversation(deps.db, conversationId, c.get('userId'));
+  let owned = await getConversation(deps.db, conversationId, c.get('userId'));
+  if (owned === undefined) {
+    const link = await createChatPersistence(deps.db).subagents?.get(
+      conversationId,
+    );
+    if (link !== undefined) {
+      owned = await getConversation(
+        deps.db,
+        link.rootConversationId,
+        c.get('userId'),
+      );
+    }
+  }
   if (owned === undefined) {
     return undefined;
   }
@@ -215,10 +227,15 @@ function createNodeHostHooks(deps: ChatRouteDeps): ChatHostHooks {
 
 /** 进程内运行时 → 会话后端。 */
 function createNodeBackend(deps: ChatRouteDeps): ConversationBackend {
+  const subagents = createChatPersistence(deps.db).subagents;
   return {
     runtime: deps.runtime,
     listPendingDecisions: (conversationId) =>
       deps.decisions.listPending(conversationId),
+    listSubagents: (conversationId) =>
+      deps.runtime.listSubagents(conversationId),
+    getSubagent: (childConversationId) =>
+      subagents?.get(childConversationId) ?? Promise.resolve(undefined),
     async liveStates(conversationIds) {
       // 「等你答」一次分组查询数完；队列与「有没有轮在跑」按会话问框架。「有没有轮在跑」
       // 问的是 `getActivity`：它先看本进程的登记册，再看库里的归属——多副本时别的副本

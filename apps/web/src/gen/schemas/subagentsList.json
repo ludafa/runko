@@ -1,0 +1,67 @@
+{
+  "type": "object",
+  "properties": {
+    "subagents": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "childConversationId": { "type": "string" },
+          "parentConversationId": { "type": "string" },
+          "rootConversationId": { "type": "string" },
+          "parentCallId": { "type": "string" },
+          "agentName": { "type": "string" },
+          "depth": { "type": "integer", "minimum": 0 },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "awaiting-human",
+              "awaiting-parent",
+              "completed",
+              "failed",
+              "aborted"
+            ]
+          },
+          "usage": {
+            "type": "object",
+            "properties": {
+              "inputTokens": { "type": "number" },
+              "outputTokens": { "type": "number" },
+              "totalTokens": { "type": "number" },
+              "cachedInputTokens": { "type": "number" }
+            },
+            "x-readme-ref-name": "SubagentUsage"
+          },
+          "summary": { "type": "string" },
+          "escalation": {
+            "type": "object",
+            "properties": {
+              "childCallId": { "type": "string" },
+              "question": { "type": "string" },
+              "options": { "type": "array", "items": { "type": "string" } },
+              "requestedAt": { "type": "number" }
+            },
+            "required": ["childCallId", "question", "requestedAt"],
+            "x-readme-ref-name": "SubagentEscalation"
+          },
+          "createdAt": { "type": "number" },
+          "settledAt": { "type": "number" }
+        },
+        "required": [
+          "childConversationId",
+          "parentConversationId",
+          "rootConversationId",
+          "parentCallId",
+          "agentName",
+          "depth",
+          "status",
+          "createdAt"
+        ],
+        "x-readme-ref-name": "SubagentSummary"
+      }
+    }
+  },
+  "required": ["subagents"],
+  "x-readme-ref-name": "SubagentsList"
+}

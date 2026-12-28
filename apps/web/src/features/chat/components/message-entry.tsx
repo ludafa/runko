@@ -36,6 +36,7 @@ import {
   MessageResponse,
 } from '@/components/ai-elements/message';
 
+import type { SubagentCardView } from '../subagents';
 import { findToolTiming, isRunkoToolPart, toolPartName } from '../timeline';
 import type { PendingApprovalPart } from './approval-card';
 import { ApprovalCard } from './approval-card';
@@ -46,6 +47,7 @@ import { PlanChecklist } from './plan-checklist';
 import type { QuestionPart } from './question-card';
 import { QuestionCard } from './question-card';
 import { ReasoningBlock } from './reasoning-block';
+import { SubagentCardGroup } from './subagent-card';
 import { ToolCallCard } from './tool-call-card';
 import { TurnFailedBar, TurnSuspendedBar } from './turn-marker';
 import { TurnStatsButton } from './turn-stats-dialog';
@@ -53,6 +55,7 @@ import { TurnStatsButton } from './turn-stats-dialog';
 const ASK_USER_TOOL_NAME = 'ask-user';
 
 const NO_WAITING_CALLS: ReadonlySet<string> = new Set();
+const NO_SUBAGENT_CARDS: readonly SubagentCardView[] = [];
 
 export interface MessageEntryProps {
   message: RunkoUIMessage;
@@ -82,6 +85,14 @@ export interface MessageEntryProps {
    * 它们不适用（docs/ingress/tech/chat-webapp.md §6.2 ②）。缺省为空。
    */
   waitingCallIds?: ReadonlySet<string>;
+  /** 挂起之后仍在等待子代理完成的调用（`spawn-agent` / `wait-agent`）。 */
+  waitingSubagentCallIds?: ReadonlySet<string>;
+  /** 归属本条消息渲染的子代理卡片（已按 `childConversationId` 合并去重）。 */
+  subagentCards?: readonly SubagentCardView[];
+  openSubagentDrawerId?: string;
+  onToggleSubagentDrawer?: (childConversationId: string) => void;
+  onRefreshSubagents?: () => void;
+  previewApprovalMessagesById?: ReadonlyMap<string, readonly RunkoUIMessage[]>;
   onSubmitApproval: (
     callId: string,
     behavior: 'allow' | 'allow-session' | 'deny',
@@ -97,6 +108,12 @@ export function MessageEntry({
   locallyExpiredCallIds,
   turnLive = true,
   waitingCallIds = NO_WAITING_CALLS,
+  waitingSubagentCallIds = NO_WAITING_CALLS,
+  subagentCards = NO_SUBAGENT_CARDS,
+  openSubagentDrawerId,
+  onToggleSubagentDrawer,
+  onRefreshSubagents,
+  previewApprovalMessagesById,
   onSubmitApproval,
   onSubmitAnswer,
   conversationId,
@@ -135,6 +152,9 @@ export function MessageEntry({
     );
   }
 
+  const firstSubagentRefIndex = message.parts.findIndex(
+    (part) => part.type === 'data-subagent-ref',
+  );
   const partNodes = message.parts.map((part, index) => {
     const key = `${message.id}-${String(index)}`;
     switch (part.type) {
@@ -159,6 +179,21 @@ export function MessageEntry({
         return <PlanChecklist key={key} items={part.data.items} />;
       case 'data-error':
         return <ErrorBar key={key} message={part.data.message} />;
+      case 'data-subagent-ref':
+        if (index !== firstSubagentRefIndex || subagentCards.length === 0) {
+          return null;
+        }
+        return (
+          <SubagentCardGroup
+            key={`${message.id}-subagent-group`}
+            cards={subagentCards}
+            openDrawerId={openSubagentDrawerId}
+            onToggleDrawer={onToggleSubagentDrawer}
+            onRefreshSubagents={onRefreshSubagents}
+            previewApprovalMessagesById={previewApprovalMessagesById}
+          />
+        );
+      case 'data-subagent-progress':
       case 'step-start':
         return null;
       default: {
@@ -225,11 +260,31 @@ export function MessageEntry({
     }
   });
 
+  const trailingSubagentGroup =
+    firstSubagentRefIndex === -1 && subagentCards.length > 0 ?
+      <SubagentCardGroup
+        cards={subagentCards}
+        openDrawerId={openSubagentDrawerId}
+        onToggleDrawer={onToggleSubagentDrawer}
+        onRefreshSubagents={onRefreshSubagents}
+        previewApprovalMessagesById={previewApprovalMessagesById}
+      />
+    : null;
+
+  const suspendedCallIds = message.metadata?.suspended?.callIds ?? [];
+  const waitingSubagent =
+    message.metadata?.status === 'suspended' &&
+    suspendedCallIds.some((callId) => waitingSubagentCallIds.has(callId));
+  const waitingHuman =
+    message.metadata?.status === 'suspended' &&
+    suspendedCallIds.some((callId) => waitingCallIds.has(callId));
+
   const turnEndNode =
     message.metadata?.status === undefined ? null
     : message.metadata.status === 'completed' ?
       <TurnStatsButton
         usage={message.metadata.usage ?? {}}
+        subagentUsage={message.metadata.subagentUsage}
         durationMs={message.metadata.durationMs}
         toolDurationMs={message.metadata.toolDurationMs}
         conversationId={conversationId}
@@ -239,11 +294,8 @@ export function MessageEntry({
       // [挂起](../../../../../../docs/terms.md)不是失败，也没有 error——不单独判一下的话
       // 这一轮的尾部会是一片空白。恢复那一轮改写了这条消息之后，它就不再在等了。
       <TurnSuspendedBar
-        waiting={
-          message.metadata.suspended?.callIds.some((callId) =>
-            waitingCallIds.has(callId),
-          ) ?? false
-        }
+        waiting={waitingSubagent || waitingHuman}
+        kind={waitingSubagent ? 'subagent' : 'human'}
       />
     : message.metadata.status === 'handed-over' ?
       // [已交权](../../../../../../docs/terms.md)不是中断，也不是失败——这一轮由接手节点接着
@@ -257,14 +309,19 @@ export function MessageEntry({
   // 一条纯粹的占位消息（比如[已交权](../../../../../../docs/terms.md)时那条只有
   // `step-start` 部件、没有任何收尾标记要画的 assistant 消息）什么都渲染不出来——
   // 不画出一个空气泡。
-  if (partNodes.every((node) => node === null) && turnEndNode === null) {
+  if (
+    partNodes.every((node) => node === null) &&
+    trailingSubagentGroup === null &&
+    turnEndNode === null
+  ) {
     return null;
   }
 
   return (
-    <Message from="assistant">
+    <Message from="assistant" data-testid="assistant-message">
       <MessageContent>
         {partNodes}
+        {trailingSubagentGroup}
         {turnEndNode}
       </MessageContent>
     </Message>

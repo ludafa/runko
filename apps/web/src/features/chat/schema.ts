@@ -13,8 +13,22 @@
  * 从它推出裸 `z.any()`，也推不出 `seq`/`chunk` 的 `required` 列表，比真实 wire 形状
  * 松。需要比 kubb 的 OpenAPI 产物更精确时就手写一份，是本仓库既有的惯例。
  */
-import type { RunkoChunk, RunkoUIMessage } from '@runko/core';
+import type {
+  RunkoChunk,
+  RunkoUIMessage,
+  SubagentProgressData,
+} from '@runko/core';
 import { z } from 'zod';
+
+import type { SubagentEscalation } from '../../gen/types/SubagentEscalation';
+import type {
+  SubagentSummary,
+  SubagentSummaryStatusEnumKey,
+} from '../../gen/types/SubagentSummary';
+import type { SubagentUsage } from '../../gen/types/SubagentUsage';
+
+export type { SubagentEscalation, SubagentSummary, SubagentUsage };
+export type SubagentStatus = SubagentSummaryStatusEnumKey;
 
 // ---- JsonValue（packages/core/src/types.ts）——客户端这边用它把工具部件那个
 // `unknown` 的 input/output 收窄（见 `timeline.ts` 的 `parseUnknownJsonValue`） ----
@@ -432,3 +446,30 @@ export const githubRepoRefSchema = githubRepoSchema.pick({
 });
 
 export type GithubRepoRef = z.infer<typeof githubRepoRefSchema>;
+
+// ---- 子代理实时进度（`@runko/core` state.ts `subagentProgressDataSchema` 的镜像） ----
+
+export const subagentPhaseSchema = z.enum([
+  'started',
+  'running',
+  'awaiting-human',
+  'awaiting-parent',
+  'completed',
+  'failed',
+  'aborted',
+]);
+
+export const subagentProgressDataSchema: z.ZodType<SubagentProgressData> =
+  z.object({
+    callId: z.string(),
+    childConversationId: z.string(),
+    agentName: z.string(),
+    phase: subagentPhaseSchema,
+    text: z.string(),
+  });
+
+export interface LiveSubagentProgress {
+  data: SubagentProgressData;
+  /** 单调递增序，用于判定实时事件是否新于最近一次 `/subagents` 快照。 */
+  order: number;
+}

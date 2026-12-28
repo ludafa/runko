@@ -29,9 +29,15 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 
-import type { ChatConfig, Conversation } from '../schema';
+import type {
+  ChatConfig,
+  Conversation,
+  LiveSubagentProgress,
+  SubagentSummary,
+} from '../schema';
 import { ConversationDetailsDialog } from './conversation-details-dialog';
 import { StatusDot } from './conversation-status-badge';
+import { SubagentOverviewDialog } from './subagent-overview-dialog';
 
 /** 会话页顶部「演示模型」提示的正文——没配模型 key 时的替身模型怎么触发工具/提问卡片。 */
 const DEMO_MODEL_HINT =
@@ -62,12 +68,23 @@ export function BranchHeader({
   conversation,
   messages,
   model,
+  subagents,
+  subagentProgressById,
+  lastFetchedProgressOrder,
+  onOpenSubagentList,
+  onSelectSubagent,
 }: {
   conversation: Conversation;
   /** 透传给详情弹窗的「统计」tab——会话级用量从账本 metadata 现算，不额外请求。 */
   messages?: readonly RunkoUIMessage[];
   /** 这台服务端用的是真模型还是[演示模型](../../../../../../docs/terms.md)（`GET /api/chat/config`）；缺省当作真模型，不标。 */
   model?: ChatConfig['model'];
+  /** 仅当非空时在页眉渲染子代理总览入口按钮。 */
+  subagents?: readonly SubagentSummary[];
+  subagentProgressById?: ReadonlyMap<string, LiveSubagentProgress>;
+  lastFetchedProgressOrder?: number;
+  onOpenSubagentList?: () => void;
+  onSelectSubagent?: (childConversationId: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
 
@@ -166,6 +183,15 @@ export function BranchHeader({
               : <CopyIcon className="size-3" aria-hidden="true" />}
             </Button>
           </>
+        )}
+        {subagents !== undefined && subagents.length > 0 && (
+          <SubagentOverviewDialog
+            subagents={subagents}
+            progressById={subagentProgressById}
+            lastFetchedProgressOrder={lastFetchedProgressOrder}
+            onOpen={onOpenSubagentList}
+            onSelectSubagent={onSelectSubagent}
+          />
         )}
         <ConversationDetailsDialog
           conversation={conversation}

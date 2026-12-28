@@ -43,7 +43,13 @@ const SHUTDOWN_ABORT_MESSAGE =
  * `waiting` 为假 = 挂起的调用都答完了、恢复那一轮已经接着跑了。这时只留一行灰字，否则历史里
  * 会一直挂着一句「在等你」（docs/ingress/tech/chat-webapp.md §6.2 ②）。
  */
-export function TurnSuspendedBar({ waiting }: { waiting: boolean }) {
+export function TurnSuspendedBar({
+  waiting,
+  kind = 'human',
+}: {
+  waiting: boolean;
+  kind?: 'human' | 'subagent';
+}) {
   if (!waiting) {
     return (
       <p
@@ -52,6 +58,17 @@ export function TurnSuspendedBar({ waiting }: { waiting: boolean }) {
       >
         在这里挂起过，答复之后已接着跑。
       </p>
+    );
+  }
+  if (kind === 'subagent') {
+    return (
+      <Alert className="mb-2" data-testid="turn-suspended-subagent-bar">
+        <CircleStopIcon />
+        <AlertTitle>等待子代理完成，这一轮已挂起</AlertTitle>
+        <AlertDescription>
+          子代理仍在处理中；全部完成后会自动唤醒并继续本轮。
+        </AlertDescription>
+      </Alert>
     );
   }
   return (

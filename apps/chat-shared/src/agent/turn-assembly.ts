@@ -19,6 +19,8 @@ import type {
   SessionTelemetry,
   Tool,
 } from '@runko/core';
+import { justBash } from '@runko/just-bash';
+import { MemoryFS, OverlayFS } from '@runko/virtual-fs';
 import type { LanguageModel } from 'ai';
 
 import type { EnvLike } from '../env.js';
@@ -45,6 +47,10 @@ import {
   syncAvailableSkills,
   updateConversation,
 } from './store.js';
+import {
+  loadSubagentsFromWorkspace,
+  resolveSubagentLimits,
+} from './subagent-catalog.js';
 import { createWebSearchToolFromEnv } from './web-search.js';
 
 const LOG_SCOPE = 'runtime';
@@ -94,17 +100,23 @@ export interface TurnNotifier {
     toolName: string;
     input: JsonValue;
     timeoutMs: number;
+    parentConversationId?: string;
+    agentName?: string;
   }): void;
   questionPending(input: {
     conversationId: string;
     userId: string;
     question: string;
     timeoutMs: number;
+    parentConversationId?: string;
+    agentName?: string;
   }): void;
   turnSettled(input: {
     conversationId: string;
     userId: string;
     status: Parameters<NonNullable<RuntimeHooks['onTurnSettled']>>[0]['status'];
+    parentConversationId?: string;
+    agentName?: string;
   }): void;
 }
 
@@ -135,6 +147,65 @@ export interface ChatTurnAssembly {
   hooks: RuntimeHooks;
 }
 
+interface ChildAssemblyMeta {
+  parentConversationId: string;
+  rootConversationId: string;
+  agentName: string;
+}
+
+function createReadOnlyFs(base: RunkoFS): RunkoFS {
+  const searchFiles = base.searchFiles?.bind(base);
+  const searchContent = base.searchContent?.bind(base);
+  return {
+    readFile: (path) => base.readFile(path),
+    writeFile: () =>
+      Promise.reject(
+        new Error(
+          'Subagent workspace is read-only in inherit mode; "writeFile" is not supported.',
+        ),
+      ),
+    rm: () =>
+      Promise.reject(
+        new Error(
+          'Subagent workspace is read-only in inherit mode; "rm" is not supported.',
+        ),
+      ),
+    mkdir: () =>
+      Promise.reject(
+        new Error(
+          'Subagent workspace is read-only in inherit mode; "mkdir" is not supported.',
+        ),
+      ),
+    readdir: (path) => base.readdir(path),
+    stat: (path) => base.stat(path),
+    glob: (pattern) => base.glob(pattern),
+    ...(searchFiles !== undefined ? { searchFiles } : {}),
+    ...(searchContent !== undefined ? { searchContent } : {}),
+  };
+}
+
+function combineFsAndExec(fs: RunkoFS, exec: RunkoExec): RunkoFS & RunkoExec {
+  const describe = exec.describe?.bind(exec);
+  const searchFiles = fs.searchFiles?.bind(fs);
+  const searchContent = fs.searchContent?.bind(fs);
+  return {
+    readFile: (path) => fs.readFile(path),
+    writeFile: (path, data) => fs.writeFile(path, data),
+    rm: (path, opts) => fs.rm(path, opts),
+    mkdir: (path) => fs.mkdir(path),
+    readdir: (path) => fs.readdir(path),
+    stat: (path) => fs.stat(path),
+    glob: (pattern) => fs.glob(pattern),
+    exec: (req, opts) => exec.exec(req, opts),
+    ...(describe !== undefined ? { describe } : {}),
+    ...(searchFiles !== undefined ? { searchFiles } : {}),
+    ...(searchContent !== undefined ? { searchContent } : {}),
+    ...(exec.defaultApproval !== undefined ?
+      { defaultApproval: exec.defaultApproval }
+    : {}),
+  };
+}
+
 /**
  * 造出 chat 应用的起轮装配与挂钩。每个运行时一份（里面有按会话暂存的装配耗时）。
  */
@@ -146,6 +217,35 @@ export function createChatTurnAssembly(
   const env = deps.env ?? processEnv();
   /** 每一轮的装配耗时，按 conversationId 暂存，等第一个 chunk 抵达时取走。 */
   const pendingTimings = new Map<string, LaunchTimings>();
+  /** 记录本进程装配过的子会话元信息，供 hooks 跳过父表更新与通知跳转回父会话。 */
+  const childMetaById = new Map<string, ChildAssemblyMeta>();
+  /** 缓存子会话的 `OverlayFS` 实例，确保挂起恢复与续聊不会丢失中间改动。 */
+  const childOverlays = new Map<string, { base: RunkoFS; fs: OverlayFS }>();
+  /** 缓存本地 `isolated` 无 `parentFs` 场景下的子会话内存工作区。 */
+  const childIsolatedFs = new Map<string, MemoryFS>();
+
+  function getOrCreateOverlay(childId: string, base: RunkoFS): OverlayFS {
+    const cached = childOverlays.get(childId);
+    if (cached !== undefined && cached.base === base) {
+      return cached.fs;
+    }
+    const overlay = new OverlayFS(base);
+    if (cached !== undefined) {
+      overlay.restore(cached.fs.snapshot());
+    }
+    childOverlays.set(childId, { base, fs: overlay });
+    return overlay;
+  }
+
+  function getOrCreateIsolatedMemoryFs(childId: string): MemoryFS {
+    const cached = childIsolatedFs.get(childId);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const fs = new MemoryFS();
+    childIsolatedFs.set(childId, fs);
+    return fs;
+  }
 
   /**
    * 会话「活跃」这件事的**唯一写入点**。
@@ -170,7 +270,9 @@ export function createChatTurnAssembly(
 
   const hooks: RuntimeHooks = {
     onTurnStart: ({ conversationId }) => {
-      markActive(conversationId);
+      if (!childMetaById.has(conversationId)) {
+        markActive(conversationId);
+      }
     },
     onFirstChunk: ({ conversationId, sessionId, turn, sinceStartMs }) => {
       const timings = pendingTimings.get(conversationId);
@@ -211,37 +313,58 @@ export function createChatTurnAssembly(
       }
     },
     onTurnSettled: ({ conversationId, status, input }) => {
-      markActive(conversationId);
-      // [已交权](../../../../docs/terms.md)不是结束：这一轮由别的节点接着跑，那边收尾时才通知。但沙盒快照照存——
-      // 接手节点要用它。
-      // [本地沙盒](../../../../docs/terms.md)的文件在内存里，这里存一份快照下来——进程没了、
-      // 或者下一轮落在别的副本上，都还能接着用。别的档是空操作。
-      void deps.sandboxManager
-        .persist(conversationId)
-        .catch((error: unknown) => {
-          // 太大存不下是要人处理的（重启就丢改动），记 error；别的失败下一轮收尾会再存。
-          const level =
-            error instanceof LocalWorkspaceTooLargeError ? 'error' : 'warn';
-          log[level](LOG_SCOPE, 'failed to persist local workspace', {
-            conversationId,
-            error: error instanceof Error ? error.message : String(error),
+      const childMeta = childMetaById.get(conversationId);
+      if (childMeta === undefined) {
+        markActive(conversationId);
+        // [已交权](../../../../docs/terms.md)不是结束：这一轮由别的节点接着跑，那边收尾时才通知。但沙盒快照照存——
+        // 接手节点要用它。
+        // [本地沙盒](../../../../docs/terms.md)的文件在内存里，这里存一份快照下来——进程没了、
+        // 或者下一轮落在别的副本上，都还能接着用。别的档是空操作。
+        void deps.sandboxManager
+          .persist(conversationId)
+          .catch((error: unknown) => {
+            // 太大存不下是要人处理的（重启就丢改动），记 error；别的失败下一轮收尾会再存。
+            const level =
+              error instanceof LocalWorkspaceTooLargeError ? 'error' : 'warn';
+            log[level](LOG_SCOPE, 'failed to persist local workspace', {
+              conversationId,
+              error: error instanceof Error ? error.message : String(error),
+            });
           });
-        });
+      }
       if (status === 'handed-over') {
         return;
       }
       // 接着跑、恢复工具收尾的那一轮没有「谁发的」（框架给的 `userId` 是空的）：通知发给会话的主人。
-      void resolveOwner(conversationId, input.userId).then((userId) => {
-        deps.notifier?.turnSettled({ conversationId, userId, status });
+      void resolveOwner(
+        conversationId,
+        input.userId,
+        childMeta?.rootConversationId,
+      ).then((userId) => {
+        deps.notifier?.turnSettled({
+          conversationId,
+          userId,
+          status,
+          ...(childMeta !== undefined ?
+            {
+              parentConversationId: childMeta.parentConversationId,
+              agentName: childMeta.agentName,
+            }
+          : {}),
+        });
       });
     },
     // [本地沙盒](../../../../docs/terms.md)的文件在内存里：交权放手之前、以及工具在本节点上收尾跑完、结果写库之前，
     // 都要**等**快照存好——接手节点随时会开始读它。别的档是空操作。
     onHandOff: async ({ conversationId }) => {
-      await deps.sandboxManager.persist(conversationId);
+      if (!childMetaById.has(conversationId)) {
+        await deps.sandboxManager.persist(conversationId);
+      }
     },
     onToolTailFinished: async ({ conversationId }) => {
-      await deps.sandboxManager.persist(conversationId);
+      if (!childMetaById.has(conversationId)) {
+        await deps.sandboxManager.persist(conversationId);
+      }
     },
     // 接手节点起的轮（接着跑、恢复工具收尾）没有「谁发的」：推送发给会话的主人。
     onApprovalPending: ({
@@ -250,39 +373,68 @@ export function createChatTurnAssembly(
       toolName,
       input,
       userId,
+      parentConversationId,
+      agentName,
       timeoutMs,
     }) => {
-      void resolveOwner(conversationId, userId).then((owner) => {
-        deps.notifier?.approvalPending({
-          conversationId,
-          userId: owner,
-          callId,
-          toolName,
-          input,
-          timeoutMs,
-        });
-      });
+      const childMeta = childMetaById.get(conversationId);
+      const ownerFallbackId =
+        childMeta?.rootConversationId ?? parentConversationId;
+      void resolveOwner(conversationId, userId, ownerFallbackId).then(
+        (owner) => {
+          deps.notifier?.approvalPending({
+            conversationId,
+            userId: owner,
+            callId,
+            toolName,
+            input,
+            timeoutMs,
+            ...(parentConversationId !== undefined ?
+              { parentConversationId }
+            : {}),
+            ...(agentName !== undefined ? { agentName } : {}),
+          });
+        },
+      );
     },
-    onQuestionPending: ({ conversationId, question, userId, timeoutMs }) => {
-      void resolveOwner(conversationId, userId).then((owner) => {
-        deps.notifier?.questionPending({
-          conversationId,
-          userId: owner,
-          question,
-          timeoutMs,
-        });
-      });
+    onQuestionPending: ({
+      conversationId,
+      question,
+      userId,
+      parentConversationId,
+      agentName,
+      timeoutMs,
+    }) => {
+      const childMeta = childMetaById.get(conversationId);
+      const ownerFallbackId =
+        childMeta?.rootConversationId ?? parentConversationId;
+      void resolveOwner(conversationId, userId, ownerFallbackId).then(
+        (owner) => {
+          deps.notifier?.questionPending({
+            conversationId,
+            userId: owner,
+            question,
+            timeoutMs,
+            ...(parentConversationId !== undefined ?
+              { parentConversationId }
+            : {}),
+            ...(agentName !== undefined ? { agentName } : {}),
+          });
+        },
+      );
     },
   };
 
   async function resolveOwner(
     conversationId: string,
     userId: string | undefined,
+    fallbackConversationId?: string,
   ): Promise<string> {
     if (userId !== undefined && userId !== '') {
       return userId;
     }
-    const row = await getConversationById(deps.db, conversationId).catch(
+    const targetId = fallbackConversationId ?? conversationId;
+    const row = await getConversationById(deps.db, targetId).catch(
       () => undefined,
     );
     return row?.userId ?? '';
@@ -292,11 +444,20 @@ export function createChatTurnAssembly(
     conversationId,
     input,
     signal,
+    subagent,
   }) => {
     const launchStopwatch = startStopwatch();
-    const row = await getConversationById(deps.db, conversationId);
+    if (subagent !== undefined) {
+      childMetaById.set(conversationId, {
+        parentConversationId: subagent.parentConversationId,
+        rootConversationId: subagent.rootConversationId,
+        agentName: subagent.agentName,
+      });
+    }
+    const rowConversationId = subagent?.rootConversationId ?? conversationId;
+    const row = await getConversationById(deps.db, rowConversationId);
     if (row === undefined) {
-      throw new Error(`Conversation ${conversationId} no longer exists.`);
+      throw new Error(`Conversation ${rowConversationId} no longer exists.`);
     }
 
     const model = deps.resolveModel();
@@ -331,53 +492,131 @@ export function createChatTurnAssembly(
       }
     }
 
-    const acquireStopwatch = startStopwatch();
-    const acquired = await deps.sandboxManager.acquire({
-      conversationId,
-      provider: row.provider,
-      sandboxName: row.sandboxName,
-      // Vercel 按名字恢复；E2B 按落库的 sandboxId（null 视同全新，重建）。
-      resumeToken:
-        row.provider === 'e2b' ? (row.sandboxId ?? undefined) : row.sandboxName,
-      ...(row.branchName !== null ? { branchName: row.branchName } : {}),
-      ...(repoRef !== undefined ?
-        {
-          repoCloneUrl: repoRef.cloneUrl,
-          repoOwner: repoRef.owner,
-          repoName: repoRef.repo,
-        }
-      : {}),
-      ...(githubToken !== undefined ? { githubToken } : {}),
-    });
-    const acquireMs = acquireStopwatch();
-
-    const touchStopwatch = startStopwatch();
-    await deps.sandboxManager.ensureLifetime(conversationId);
-    const touchMs = touchStopwatch();
-
-    // E2B only：快照过期会强制重建、拿到**新的** sandboxId——落库，否则下一轮恢复的
-    // 是错的那个沙盒。放在这里（而不是等这一轮跑完）是因为它是有价值的副作用：这一轮
-    // 就算被停止，下一轮也该恢复到同一个沙盒。
-    if (
-      row.provider === 'e2b' &&
-      acquired.resumeToken !== (row.sandboxId ?? undefined)
-    ) {
-      await updateConversation(deps.db, conversationId, {
-        sandboxId: acquired.resumeToken,
+    const acquireRootWorkspace = async () => {
+      const acquireStopwatch = startStopwatch();
+      const acquired = await deps.sandboxManager.acquire({
+        conversationId: rowConversationId,
+        provider: row.provider,
+        sandboxName: row.sandboxName,
+        // Vercel 按名字恢复；E2B 按落库的 sandboxId（null 视同全新，重建）。
+        resumeToken:
+          row.provider === 'e2b' ?
+            (row.sandboxId ?? undefined)
+          : row.sandboxName,
+        ...(row.branchName !== null ? { branchName: row.branchName } : {}),
+        ...(repoRef !== undefined ?
+          {
+            repoCloneUrl: repoRef.cloneUrl,
+            repoOwner: repoRef.owner,
+            repoName: repoRef.repo,
+          }
+        : {}),
+        ...(githubToken !== undefined ? { githubToken } : {}),
       });
+      const acquireMs = acquireStopwatch();
+
+      const touchStopwatch = startStopwatch();
+      await deps.sandboxManager.ensureLifetime(rowConversationId);
+      const touchMs = touchStopwatch();
+
+      // E2B only：快照过期会强制重建、拿到**新的** sandboxId——落库，否则下一轮恢复的
+      // 是错的那个沙盒。放在这里（而不是等这一轮跑完）是因为它是有价值的副作用：这一轮
+      // 就算被停止，下一轮也该恢复到同一个沙盒。
+      if (
+        row.provider === 'e2b' &&
+        acquired.resumeToken !== (row.sandboxId ?? undefined)
+      ) {
+        await updateConversation(deps.db, rowConversationId, {
+          sandboxId: acquired.resumeToken,
+        });
+      }
+      return { acquired, acquireMs, touchMs };
+    };
+
+    let rawWorkspace: RunkoFS & RunkoExec;
+    let scanFs: RunkoFS;
+    let defaultBranch: string | undefined;
+    let acquireTimings:
+      | { acquireMs: number; acquireMode: AcquireMode; touchMs: number }
+      | undefined;
+
+    if (subagent === undefined) {
+      const rootResult = await acquireRootWorkspace();
+      rawWorkspace = rootResult.acquired.workspace;
+      scanFs = rawWorkspace;
+      defaultBranch = rootResult.acquired.defaultBranch;
+      acquireTimings = {
+        acquireMs: rootResult.acquireMs,
+        acquireMode: rootResult.acquired.mode,
+        touchMs: rootResult.touchMs,
+      };
+    } else if (subagent.workspaceMode === 'inherit') {
+      if (subagent.parentFs !== undefined && row.provider === 'local') {
+        const readOnly = createReadOnlyFs(subagent.parentFs);
+        rawWorkspace = combineFsAndExec(readOnly, justBash(readOnly));
+        scanFs = subagent.parentFs;
+      } else {
+        const rootResult = await acquireRootWorkspace();
+        const readOnly = createReadOnlyFs(rootResult.acquired.workspace);
+        rawWorkspace =
+          row.provider === 'local' ?
+            combineFsAndExec(readOnly, justBash(readOnly))
+          : combineFsAndExec(readOnly, rootResult.acquired.workspace);
+        scanFs = subagent.parentFs ?? rootResult.acquired.workspace;
+      }
+    } else if (subagent.workspaceMode === 'overlay') {
+      if (subagent.parentFs !== undefined) {
+        const overlay = getOrCreateOverlay(conversationId, subagent.parentFs);
+        rawWorkspace = combineFsAndExec(overlay, justBash(overlay));
+        scanFs = subagent.parentFs;
+      } else {
+        const rootResult = await acquireRootWorkspace();
+        const overlay = getOrCreateOverlay(
+          conversationId,
+          rootResult.acquired.workspace,
+        );
+        rawWorkspace = combineFsAndExec(overlay, justBash(overlay));
+        scanFs = rootResult.acquired.workspace;
+      }
+    } else if (row.provider === 'local') {
+      if (subagent.parentFs !== undefined) {
+        // 云沙盒暂不支持按子会话动态创建新沙盒实例；local 同节点存在 parentFs 时退回 OverlayFS 保留基线并保持写隔离。
+        const overlay = getOrCreateOverlay(conversationId, subagent.parentFs);
+        rawWorkspace = combineFsAndExec(overlay, justBash(overlay));
+        scanFs = subagent.parentFs;
+      } else {
+        const isolated = getOrCreateIsolatedMemoryFs(conversationId);
+        rawWorkspace = combineFsAndExec(isolated, justBash(isolated));
+        scanFs = isolated;
+      }
+    } else {
+      // 云沙盒暂不支持按子会话动态创建新沙盒实例，退回在根沙盒视图之上叠加内存 OverlayFS，避免直接改动父沙盒。
+      const rootResult = await acquireRootWorkspace();
+      const overlay = getOrCreateOverlay(
+        conversationId,
+        rootResult.acquired.workspace,
+      );
+      rawWorkspace = combineFsAndExec(overlay, justBash(overlay));
+      scanFs = subagent.parentFs ?? rootResult.acquired.workspace;
     }
 
     const buildStopwatch = startStopwatch();
-    const skills = await loadSkillsFromWorkspace(acquired.workspace, log);
-    // 顺手刷新 [skill 清单](../../../../docs/terms.md)缓存——用户这一路让 agent 往
-    // `.agents/skills/` 装的新 skill 就是靠这里进菜单的，也是「清单最多滞后一轮」的出处。
-    // 清单没变时不发 UPDATE（绝大多数轮次都是这样）。
-    await syncAvailableSkills(
-      deps.db,
-      conversationId,
-      row.availableSkillsJson,
-      toSkillSummaries(skills),
-    );
+    const [skills, subagents] = await Promise.all([
+      loadSkillsFromWorkspace(scanFs, log),
+      loadSubagentsFromWorkspace(scanFs, log, env),
+    ]);
+    const subagentLimits = resolveSubagentLimits(env);
+    if (subagent === undefined) {
+      // 顺手刷新 [skill 清单](../../../../docs/terms.md)缓存——用户这一路让 agent 往
+      // `.agents/skills/` 装的新 skill 就是靠这里进菜单的，也是「清单最多滞后一轮」的出处。
+      // 清单没变时不发 UPDATE（绝大多数轮次都是这样）。
+      await syncAvailableSkills(
+        deps.db,
+        conversationId,
+        row.availableSkillsJson,
+        toSkillSummaries(skills),
+      );
+    }
     const buildSessionMs = buildStopwatch();
 
     // 装配期间被[停止](../../../../docs/terms.md)：**这里只记一行，真正的拦截在框架那边。**
@@ -394,9 +633,13 @@ export function createChatTurnAssembly(
 
     const approvalMode = resolveApprovalMode(env);
     const userId = input.userId ?? row.userId;
+    const fallbackGrantConversationIds =
+      subagent === undefined ? undefined : (
+        [subagent.parentConversationId, subagent.rootConversationId]
+      );
+    const defaultCwd = row.provider === 'local' ? '/' : undefined;
     // [审批分类器](../../../../docs/terms.md)：产品决策，归 chat 层。
-    // [会话级授权](../../../../docs/terms.md)先行——这次具体调用（tool + 入参指纹）若已被
-    // **本轮发起者**在本会话「会话内都允许」过，直接放行；未命中才回落到危险命令分类。
+    // [会话级授权](../../../../docs/terms.md)先行——子会话先查自身，未命中再只读回查父与根会话。
     const onApproval: ApprovalPolicy = async (approvalInput, ctx) => {
       const granted = await hasConversationGrant(
         deps.db,
@@ -404,6 +647,8 @@ export function createChatTurnAssembly(
         userId,
         ctx.toolName,
         approvalInput,
+        fallbackGrantConversationIds,
+        defaultCwd,
       );
       return granted ? 'allow' : (
           classifyApproval(approvalMode, ctx.toolName, approvalInput)
@@ -427,18 +672,16 @@ export function createChatTurnAssembly(
       ),
     );
 
-    pendingTimings.set(conversationId, {
-      acquireMs,
-      acquireMode: acquired.mode,
-      touchMs,
-      buildSessionMs,
-      launchMs: launchStopwatch(),
-    });
+    if (acquireTimings !== undefined) {
+      pendingTimings.set(conversationId, {
+        ...acquireTimings,
+        buildSessionMs,
+        launchMs: launchStopwatch(),
+      });
+    }
 
     const workspace: RunkoFS & RunkoExec =
-      approvalMode === 'off' ?
-        acquired.workspace
-      : gateWorkspace(acquired.workspace);
+      approvalMode === 'off' ? rawWorkspace : gateWorkspace(rawWorkspace);
 
     const contextWindow =
       deps.resolveContextWindow?.() ?? resolveModelContextWindow(env);
@@ -446,18 +689,25 @@ export function createChatTurnAssembly(
       workspace,
       model,
       skills,
-      instructions: buildInstructions(
-        repoRef === undefined || row.branchName === null ?
-          { kind: 'local', hasWebSearch: tools['web-search'] !== undefined }
-        : {
-            kind: 'repo',
-            repoOwner: repoRef.owner,
-            repoName: repoRef.repo,
-            defaultBranch: acquired.defaultBranch,
-            branchName: row.branchName,
-            hasWebSearch: tools['web-search'] !== undefined,
-          },
-      ),
+      ...(subagents.length > 0 ? { subagents } : {}),
+      subagentLimits,
+      // 子会话不覆盖角色自身的 instructions，让 `@runko/agent` 优先读取角色定义正文。
+      ...(subagent === undefined ?
+        {
+          instructions: buildInstructions(
+            repoRef === undefined || row.branchName === null ?
+              { kind: 'local', hasWebSearch: tools['web-search'] !== undefined }
+            : {
+                kind: 'repo',
+                repoOwner: repoRef.owner,
+                repoName: repoRef.repo,
+                defaultBranch: defaultBranch ?? 'main',
+                branchName: row.branchName,
+                hasWebSearch: tools['web-search'] !== undefined,
+              },
+          ),
+        }
+      : {}),
       onApproval,
       modelText,
       compaction: { contextWindow },

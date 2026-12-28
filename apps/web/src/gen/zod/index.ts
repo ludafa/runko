@@ -68,6 +68,13 @@ export {
   getApiChatConversationsIdStreamQueryResponseSchema,
 } from './getApiChatConversationsIdStreamSchema.ts';
 export {
+  getApiChatConversationsIdSubagents200Schema,
+  getApiChatConversationsIdSubagents401Schema,
+  getApiChatConversationsIdSubagents404Schema,
+  getApiChatConversationsIdSubagentsPathParamsSchema,
+  getApiChatConversationsIdSubagentsQueryResponseSchema,
+} from './getApiChatConversationsIdSubagentsSchema.ts';
+export {
   getApiChatConversationsIdTurnsTurnTelemetry200Schema,
   getApiChatConversationsIdTurnsTurnTelemetry401Schema,
   getApiChatConversationsIdTurnsTurnTelemetry404Schema,
@@ -232,5 +239,9 @@ export { queuedMessageSchema } from './queuedMessageSchema.ts';
 export { repoSelectorSchema } from './repoSelectorSchema.ts';
 export { skillSummarySchema } from './skillSummarySchema.ts';
 export { startTurnAckSchema } from './startTurnAckSchema.ts';
+export { subagentEscalationSchema } from './subagentEscalationSchema.ts';
+export { subagentSummarySchema } from './subagentSummarySchema.ts';
+export { subagentUsageSchema } from './subagentUsageSchema.ts';
+export { subagentsListSchema } from './subagentsListSchema.ts';
 export { turnTelemetryEventSchema } from './turnTelemetryEventSchema.ts';
 export { turnTelemetrySchema } from './turnTelemetrySchema.ts';

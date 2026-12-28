@@ -8,8 +8,15 @@
  *
  * | 你发的消息里有 | 它做什么 |
  * |---|---|
- * | `run: <命令>` | 调 bash 跑这条命令，拿到结果再说一句话收尾 |
- * | `ask: <问题>` | 调 ask-user 问你这个问题 |
+ * | `run: <命令>` | 调 `bash` 跑这条命令，拿到结果再说一句话收尾 |
+ * | `ask: <问题>` | 调 `ask-user` 问你这个问题 |
+ * | `spawn: <agent> \| <prompt>` | 调 `spawn-agent`（同步；仅当工具列表含 `spawn-agent`） |
+ * | `spawn-async: <agent> \| <prompt>` | 调 `spawn-agent`（`mode: "async"`） |
+ * | `spawn-parallel: <agent1>: <prompt1> \|\| <agent2>: <prompt2>` | 同一步并发发出多个 `spawn-agent` |
+ * | `msg-agent: <agentId> \| <message>` | 调 `message-agent` 给已有子代理续发消息或代答 |
+ * | `wait-agents: <id1>, <id2>` | 调 `wait-agent` 等待指定子代理完成 |
+ * | `stop-agent: <agentId>` | 调 `stop-agent` 停止指定子代理（或 `all`） |
+ * | `list-agents:` | 调 `list-agents` 盘点已派出的子代理 |
  * | 都没有 | 把你的话复述一遍，一小段一小段地流出来 |
  *
  * **每一步看的是「上一条是不是工具结果」，不是调用次数**：一轮可能被[挂起](../../../../docs/terms.md)、
@@ -54,6 +61,134 @@ function chunkDelayMs(env: EnvLike): number {
 interface DemoCommand {
   tool: 'bash' | 'ask-user';
   argument: string;
+}
+
+/** 子代理演示指令产出的单条工具调用。 */
+export interface DemoToolCall {
+  toolName:
+    | 'spawn-agent'
+    | 'message-agent'
+    | 'wait-agent'
+    | 'stop-agent'
+    | 'list-agents';
+  input: Record<string, unknown>;
+}
+
+function splitOnce(
+  text: string,
+  separator: string,
+): [string, string] | undefined {
+  const index = text.indexOf(separator);
+  if (index === -1) {
+    return undefined;
+  }
+  const left = text.slice(0, index).trim();
+  const right = text.slice(index + separator.length).trim();
+  if (left.length === 0 || right.length === 0) {
+    return undefined;
+  }
+  return [left, right];
+}
+
+export function parseSubagentDemoCommand(
+  text: string,
+): DemoToolCall[] | undefined {
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim();
+    const lower = trimmed.toLowerCase();
+
+    if (lower.startsWith('spawn-async:')) {
+      const pair = splitOnce(trimmed.slice('spawn-async:'.length).trim(), '|');
+      if (pair !== undefined) {
+        return [
+          {
+            toolName: 'spawn-agent',
+            input: { agent: pair[0], prompt: pair[1], mode: 'async' },
+          },
+        ];
+      }
+      continue;
+    }
+
+    if (lower.startsWith('spawn-parallel:')) {
+      const rawItems = trimmed
+        .slice('spawn-parallel:'.length)
+        .split('||')
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0);
+      if (rawItems.length === 0) {
+        continue;
+      }
+      const calls: DemoToolCall[] = [];
+      let valid = true;
+      for (const item of rawItems) {
+        const pair = splitOnce(item, ':');
+        if (pair === undefined) {
+          valid = false;
+          break;
+        }
+        calls.push({
+          toolName: 'spawn-agent',
+          input: { agent: pair[0], prompt: pair[1] },
+        });
+      }
+      if (valid && calls.length > 0) {
+        return calls;
+      }
+      continue;
+    }
+
+    if (lower.startsWith('spawn:')) {
+      const pair = splitOnce(trimmed.slice('spawn:'.length).trim(), '|');
+      if (pair !== undefined) {
+        return [
+          {
+            toolName: 'spawn-agent',
+            input: { agent: pair[0], prompt: pair[1] },
+          },
+        ];
+      }
+      continue;
+    }
+
+    if (lower.startsWith('msg-agent:')) {
+      const pair = splitOnce(trimmed.slice('msg-agent:'.length).trim(), '|');
+      if (pair !== undefined) {
+        return [
+          {
+            toolName: 'message-agent',
+            input: { agentId: pair[0], message: pair[1] },
+          },
+        ];
+      }
+      continue;
+    }
+
+    if (lower.startsWith('wait-agents:')) {
+      const agentIds = trimmed
+        .slice('wait-agents:'.length)
+        .split(',')
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0);
+      if (agentIds.length > 0) {
+        return [{ toolName: 'wait-agent', input: { agentIds } }];
+      }
+      continue;
+    }
+
+    if (lower.startsWith('stop-agent:')) {
+      const agentId = trimmed.slice('stop-agent:'.length).trim();
+      if (agentId.length > 0) {
+        return [{ toolName: 'stop-agent', input: { agentId } }];
+      }
+      continue;
+    }
+
+    if (lower.startsWith('list-agents:')) {
+      return [{ toolName: 'list-agents', input: {} }];
+    }
+  }
+  return undefined;
 }
 
 export function parseDemoCommand(text: string): DemoCommand | undefined {
@@ -222,22 +357,19 @@ function textStream(
   });
 }
 
-function toolCallStream(
-  tool: 'bash' | 'ask-user',
-  argument: string,
+function toolCallsStream(
+  calls: readonly { toolName: string; input: Record<string, unknown> }[],
   usage: DemoUsage,
 ): ReadableStream {
-  const input =
-    tool === 'bash' ? { command: argument } : { question: argument };
   return simulateReadableStream({
     chunks: [
       { type: 'stream-start' as const, warnings: [] },
-      {
+      ...calls.map((call) => ({
         type: 'tool-call' as const,
         toolCallId: `call-${crypto.randomUUID()}`,
-        toolName: tool,
-        input: JSON.stringify(input),
-      },
+        toolName: call.toolName,
+        input: JSON.stringify(call.input),
+      })),
       {
         type: 'finish' as const,
         finishReason: { unified: 'tool-calls' as const, raw: undefined },
@@ -247,6 +379,16 @@ function toolCallStream(
     initialDelayInMs: null,
     chunkDelayInMs: null,
   });
+}
+
+function toolCallStream(
+  tool: 'bash' | 'ask-user',
+  argument: string,
+  usage: DemoUsage,
+): ReadableStream {
+  const input =
+    tool === 'bash' ? { command: argument } : { question: argument };
+  return toolCallsStream([{ toolName: tool, input }], usage);
 }
 
 const HINT =
@@ -259,6 +401,7 @@ const HINT =
 export function demoStreamFor(
   prompt: readonly { role: string; content: unknown }[],
   env: EnvLike = processEnv(),
+  availableTools?: readonly { name: string }[],
 ): ReadableStream {
   const delayMs = chunkDelayMs(env);
   const usage = usageForPrompt(prompt);
@@ -269,6 +412,21 @@ export function demoStreamFor(
   const text = lastUserText(prompt);
   if (isCompactionPrompt(text)) {
     return textStream(buildDemoCompactionSummary(prompt, text), delayMs, usage);
+  }
+  const subagentCalls = parseSubagentDemoCommand(text);
+  if (subagentCalls !== undefined) {
+    if (availableTools !== undefined) {
+      const names = new Set(availableTools.map((tool) => tool.name));
+      const missing = subagentCalls.find((call) => !names.has(call.toolName));
+      if (missing !== undefined) {
+        return textStream(
+          `当前可用工具里没有 "${missing.toolName}"，无法执行该指令。`,
+          delayMs,
+          usage,
+        );
+      }
+    }
+    return toolCallsStream(subagentCalls, usage);
   }
   const command = parseDemoCommand(text);
   if (command !== undefined) {
@@ -283,7 +441,7 @@ export function demoStreamFor(
 
 export function createDemoModel(env: EnvLike = processEnv()): LanguageModel {
   return new MockLanguageModelV4({
-    doStream: ({ prompt }) =>
-      Promise.resolve({ stream: demoStreamFor(prompt, env) }),
+    doStream: ({ prompt, tools }) =>
+      Promise.resolve({ stream: demoStreamFor(prompt, env, tools) }),
   });
 }

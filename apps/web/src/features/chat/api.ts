@@ -7,6 +7,7 @@
  * `fetch` (not `@kubb/plugin-client`'s wrapper) so `credentials` and the
  * SSE-specific streaming path are both fully under our control.
  */
+import { subagentsListSchema } from '../../gen/zod';
 import { ChatApiError } from './api-error';
 import {
   abortTurnAckSchema,
@@ -32,6 +33,7 @@ import {
   queueFrameSchema,
   startTurnAckSchema,
   type StartTurnMode,
+  type SubagentSummary,
   type TurnTelemetryEvent,
   turnTelemetrySchema,
 } from './schema';
@@ -242,6 +244,21 @@ export async function fetchConversationMessages(
     { method: 'GET', signal: opts?.signal },
   );
   return conversationMessagesListSchema.parse(json).frames;
+}
+
+/**
+ * `GET /api/chat/conversations/:id/subagents`（docs/logic/orchestration/tech/subagent.md 附录 B）：
+ * 面向界面总览、刷新恢复与级联停止状态核对，不经过模型工具 `list-agents`。
+ */
+export async function fetchConversationSubagents(
+  conversationId: string,
+  signal?: AbortSignal,
+): Promise<SubagentSummary[]> {
+  const json = await requestJson(
+    `/api/chat/conversations/${encodeURIComponent(conversationId)}/subagents`,
+    { method: 'GET', signal },
+  );
+  return subagentsListSchema.parse(json).subagents;
 }
 
 export interface ChatFrameStreamHandlers {

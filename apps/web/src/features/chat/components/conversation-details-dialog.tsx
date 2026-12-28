@@ -65,6 +65,7 @@ export interface ConversationStats {
   cachedInputTokens: number | undefined;
   outputTokens: number | undefined;
   totalTokens: number | undefined;
+  subagentTotalTokens: number | undefined;
 }
 
 /** `undefined + n = n`，全程没值就保持 `undefined`——区分「这个会话没花 token」和「旧记录没记」。 */
@@ -91,6 +92,7 @@ export function summarizeConversation(
     cachedInputTokens: undefined,
     outputTokens: undefined,
     totalTokens: undefined,
+    subagentTotalTokens: undefined,
   };
 
   for (const message of messages) {
@@ -126,6 +128,19 @@ export function summarizeConversation(
     );
     stats.outputTokens = addOptional(stats.outputTokens, usage?.outputTokens);
     stats.totalTokens = addOptional(stats.totalTokens, usage?.totalTokens);
+    const subagentUsage = metadata.subagentUsage;
+    const subagentTotal =
+      subagentUsage?.totalTokens ??
+      ((
+        subagentUsage?.inputTokens !== undefined ||
+        subagentUsage?.outputTokens !== undefined
+      ) ?
+        (subagentUsage.inputTokens ?? 0) + (subagentUsage.outputTokens ?? 0)
+      : undefined);
+    stats.subagentTotalTokens = addOptional(
+      stats.subagentTotalTokens,
+      subagentTotal,
+    );
   }
 
   return stats;
@@ -217,6 +232,14 @@ function StatsPanel({ stats }: { stats: ConversationStats }) {
       {stats.totalTokens !== undefined && (
         <Row label="共计">
           <span className="tabular-nums">{count(stats.totalTokens)}</span>{' '}
+          tokens
+        </Row>
+      )}
+      {stats.subagentTotalTokens !== undefined && (
+        <Row label="子代理">
+          <span className="tabular-nums">
+            {count(stats.subagentTotalTokens)}
+          </span>{' '}
           tokens
         </Row>
       )}

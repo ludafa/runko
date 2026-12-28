@@ -9,7 +9,12 @@
  */
 import type { RunkoUIMessage } from '@runko/core';
 
-import type { Conversation, QueuedMessage } from '../schema';
+import type {
+  Conversation,
+  LiveSubagentProgress,
+  QueuedMessage,
+  SubagentSummary,
+} from '../schema';
 import type { PendingUserEcho } from '../timeline';
 
 /** 固定时间基准——预览页不能用 `Date.now()`，否则每次刷新耗时都在变、没法比对两版设计。 */
@@ -450,3 +455,319 @@ export const previewShutdownInterruptedMessages: RunkoUIMessage[] = [
     ],
   },
 ];
+
+// ---- 子代理全部状态预览（运行中 / 并行组 / 等待审批 / 等待父代理 / 等待子代理 / 已完成 / 已停止 / 失败） ----
+
+export const previewSubagents: SubagentSummary[] = [
+  {
+    childConversationId: 'sub-research-1',
+    parentConversationId: 'conv-redesign',
+    rootConversationId: 'conv-redesign',
+    parentCallId: 'call-sub-1',
+    agentName: 'research',
+    depth: 1,
+    status: 'running',
+    usage: { inputTokens: 8_420, outputTokens: 1_180, totalTokens: 9_600 },
+    createdAt: T0 + 100_000,
+  },
+  {
+    childConversationId: 'sub-coder-a',
+    parentConversationId: 'conv-redesign',
+    rootConversationId: 'conv-redesign',
+    parentCallId: 'call-sub-2a',
+    agentName: 'coder',
+    depth: 1,
+    status: 'completed',
+    summary: '已重构会话页页眉并保留分支名复制按钮，构建通过。',
+    usage: {
+      inputTokens: 14_200,
+      outputTokens: 3_640,
+      cachedInputTokens: 9_800,
+      totalTokens: 17_840,
+    },
+    createdAt: T0 + 102_000,
+    settledAt: T0 + 128_400,
+  },
+  {
+    childConversationId: 'sub-reviewer-b',
+    parentConversationId: 'conv-redesign',
+    rootConversationId: 'conv-redesign',
+    parentCallId: 'call-sub-2b',
+    agentName: 'reviewer',
+    depth: 1,
+    status: 'awaiting-human',
+    usage: { inputTokens: 6_100, outputTokens: 920, totalTokens: 7_020 },
+    createdAt: T0 + 102_100,
+  },
+  {
+    childConversationId: 'sub-helper-c',
+    parentConversationId: 'conv-redesign',
+    rootConversationId: 'conv-redesign',
+    parentCallId: 'call-sub-3',
+    agentName: 'clarifier',
+    depth: 1,
+    status: 'awaiting-parent',
+    escalation: {
+      childCallId: 'child-ask-1',
+      question: '需要保留旧的紧凑表格间距吗？',
+      options: ['保留', '统一为 sm 档'],
+      requestedAt: T0 + 110_000,
+    },
+    createdAt: T0 + 104_000,
+  },
+  {
+    childConversationId: 'sub-stopped-1',
+    parentConversationId: 'conv-redesign',
+    rootConversationId: 'conv-redesign',
+    parentCallId: 'call-sub-4',
+    agentName: 'translator',
+    depth: 1,
+    status: 'aborted',
+    summary: 'Stopped by parent agent.',
+    usage: { inputTokens: 2_300, outputTokens: 410, totalTokens: 2_710 },
+    createdAt: T0 + 106_000,
+    settledAt: T0 + 112_200,
+  },
+  {
+    childConversationId: 'sub-failed-1',
+    parentConversationId: 'conv-redesign',
+    rootConversationId: 'conv-redesign',
+    parentCallId: 'call-sub-5',
+    agentName: 'auditor',
+    depth: 1,
+    status: 'failed',
+    summary: '模型服务返回 503，重试后仍失败。',
+    usage: { inputTokens: 3_120, outputTokens: 260, totalTokens: 3_380 },
+    createdAt: T0 + 108_000,
+    settledAt: T0 + 115_900,
+  },
+];
+
+export const previewSubagentProgress: ReadonlyMap<
+  string,
+  LiveSubagentProgress
+> = new Map([
+  [
+    'sub-research-1',
+    {
+      order: 1,
+      data: {
+        callId: 'call-sub-1',
+        childConversationId: 'sub-research-1',
+        agentName: 'research',
+        phase: 'running',
+        text: '正在检索 apps/web/src/features/chat 下的审批卡片引用…',
+      },
+    },
+  ],
+  [
+    'sub-reviewer-b',
+    {
+      order: 2,
+      data: {
+        callId: 'call-sub-2b',
+        childConversationId: 'sub-reviewer-b',
+        agentName: 'reviewer',
+        phase: 'awaiting-human',
+        text: '等待审批：git diff --stat',
+      },
+    },
+  ],
+]);
+
+export const previewSubagentMessages: RunkoUIMessage[] = [
+  {
+    id: 'm-user-sub',
+    role: 'user',
+    parts: [{ type: 'text', text: '并行排查子代理状态与 UI 组件改动。' }],
+  },
+  {
+    id: 'm-assistant-sub-single',
+    role: 'assistant',
+    parts: [
+      {
+        type: 'tool-spawn-agent',
+        toolCallId: 'call-sub-1',
+        state: 'input-available',
+        input: { agent: 'research', prompt: '检索审批卡片引用' },
+      },
+      {
+        type: 'data-subagent-ref',
+        id: 'sub-research-1',
+        data: {
+          callId: 'call-sub-1',
+          childConversationId: 'sub-research-1',
+          agentName: 'research',
+          status: 'running',
+          usage: {
+            inputTokens: 8_420,
+            outputTokens: 1_180,
+            totalTokens: 9_600,
+          },
+        },
+      },
+    ],
+  },
+  {
+    id: 'm-assistant-sub-parallel',
+    role: 'assistant',
+    metadata: {
+      turn: 6,
+      status: 'completed',
+      durationMs: 26_400,
+      toolDurationMs: 24_100,
+      usage: {
+        inputTokens: 12_800,
+        outputTokens: 1_450,
+        totalTokens: 14_250,
+      },
+      subagentUsage: {
+        inputTokens: 34_140,
+        outputTokens: 6_410,
+        totalTokens: 40_550,
+      },
+    },
+    parts: [
+      {
+        type: 'data-subagent-ref',
+        id: 'sub-coder-a',
+        data: {
+          callId: 'call-sub-2a',
+          childConversationId: 'sub-coder-a',
+          agentName: 'coder',
+          status: 'completed',
+          durationMs: 26_400,
+          usage: {
+            inputTokens: 14_200,
+            outputTokens: 3_640,
+            cachedInputTokens: 9_800,
+            totalTokens: 17_840,
+          },
+        },
+      },
+      {
+        type: 'data-subagent-ref',
+        id: 'sub-reviewer-b',
+        data: {
+          callId: 'call-sub-2b',
+          childConversationId: 'sub-reviewer-b',
+          agentName: 'reviewer',
+          status: 'awaiting-human',
+          usage: { inputTokens: 6_100, outputTokens: 920, totalTokens: 7_020 },
+        },
+      },
+      {
+        type: 'data-subagent-ref',
+        id: 'sub-helper-c',
+        data: {
+          callId: 'call-sub-3',
+          childConversationId: 'sub-helper-c',
+          agentName: 'clarifier',
+          status: 'awaiting-parent',
+        },
+      },
+      {
+        type: 'data-subagent-ref',
+        id: 'sub-stopped-1',
+        data: {
+          callId: 'call-sub-4',
+          childConversationId: 'sub-stopped-1',
+          agentName: 'translator',
+          status: 'aborted',
+          durationMs: 6_200,
+          usage: { inputTokens: 2_300, outputTokens: 410, totalTokens: 2_710 },
+        },
+      },
+      {
+        type: 'data-subagent-ref',
+        id: 'sub-failed-1',
+        data: {
+          callId: 'call-sub-5',
+          childConversationId: 'sub-failed-1',
+          agentName: 'auditor',
+          status: 'failed',
+          durationMs: 7_900,
+          usage: { inputTokens: 3_120, outputTokens: 260, totalTokens: 3_380 },
+        },
+      },
+    ],
+  },
+];
+
+export const previewSubagentChildMessagesById: ReadonlyMap<
+  string,
+  readonly RunkoUIMessage[]
+> = new Map([
+  [
+    'sub-reviewer-b',
+    [
+      {
+        id: 'child-rev-1',
+        role: 'assistant',
+        parts: [
+          {
+            type: 'tool-bash',
+            toolCallId: 'child-approval-1',
+            state: 'approval-requested',
+            input: { command: 'git diff --stat' },
+            approval: { id: 'child-approval-1' },
+          },
+        ],
+      },
+    ],
+  ],
+  [
+    'sub-coder-a',
+    [
+      {
+        id: 'child-coder-u1',
+        role: 'user',
+        parts: [{ type: 'text', text: '重构会话页页眉并保留分支名复制按钮' }],
+      },
+      {
+        id: 'child-coder-a1',
+        role: 'assistant',
+        metadata: {
+          turn: 1,
+          status: 'completed',
+          durationMs: 26_400,
+          usage: {
+            inputTokens: 14_200,
+            outputTokens: 3_640,
+            totalTokens: 17_840,
+          },
+        },
+        parts: [
+          {
+            type: 'tool-edit-file',
+            toolCallId: 'child-edit-1',
+            state: 'output-available',
+            input: {
+              path: 'apps/web/src/features/chat/components/branch-header.tsx',
+              old_string: '<div className="gap-3">',
+              new_string: '<div className="gap-2">',
+            },
+            output: 'updated branch-header.tsx',
+          },
+          {
+            type: 'data-file-change',
+            id: 'child-fc-1',
+            data: {
+              changes: [
+                {
+                  path: 'apps/web/src/features/chat/components/branch-header.tsx',
+                  kind: 'update',
+                },
+              ],
+            },
+          },
+          {
+            type: 'text',
+            state: 'done',
+            text: '已完成页眉间距调整并保留复制分支名按钮。',
+          },
+        ],
+      },
+    ],
+  ],
+]);

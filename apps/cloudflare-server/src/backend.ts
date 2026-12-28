@@ -14,7 +14,7 @@ import type {
 
 import type { ConversationObject } from './conversation-object.js';
 import { chatDb } from './db/instance.js';
-import { readLiveStates } from './db/live-state.js';
+import { readLiveStates, sharedSubagentLinkStore } from './db/live-state.js';
 import type { Env } from './env.js';
 
 /** 会话对象上 Worker 要调的那些方法。 */
@@ -32,6 +32,8 @@ type ConversationObjectRpc = Pick<
   | 'submitDecision'
   | 'submitAnswer'
   | 'listPendingDecisions'
+  | 'listSubagents'
+  | 'onSubagentSettled'
   | 'liveState'
   | 'provision'
   | 'extendSandboxLifetime'
@@ -43,7 +45,10 @@ type ConversationObjectRpc = Pick<
  * 运行时 stub 的这些方法就是「对象方法 + 结构化克隆」，这几个方法的参数和返回值都是纯数据
  * （或字节流），按原签名看不会看错。
  */
-function stubFor(env: Env, conversationId: string): ConversationObjectRpc {
+export function stubFor(
+  env: Env,
+  conversationId: string,
+): ConversationObjectRpc {
   const stub: unknown = env.CONVERSATION.get(
     env.CONVERSATION.idFromName(conversationId),
   );
@@ -101,6 +106,9 @@ export function createCloudflareBackend(env: Env): ConversationBackend {
   return {
     runtime,
     listPendingDecisions: (id) => stubFor(env, id).listPendingDecisions(id),
+    listSubagents: (id) => stubFor(env, id).listSubagents(id),
+    getSubagent: (childId) =>
+      sharedSubagentLinkStore(chatDb(env.DB)).get(childId),
     async liveStates(conversationIds) {
       const [only] = conversationIds;
       if (conversationIds.length === 1 && only !== undefined) {

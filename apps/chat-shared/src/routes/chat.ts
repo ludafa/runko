@@ -6,6 +6,7 @@ import type {
   Frame,
   QueuedInput,
   RuntimeCompactOptions,
+  SubagentLink,
   SubmittedDecision,
   TurnInput,
 } from '@runko/agent';
@@ -40,6 +41,7 @@ import type {
   QueuedMessage,
   SkillSummaryDto,
   StartTurnAck,
+  SubagentSummaryDto,
 } from '../schemas/chat.js';
 import {
   AbortTurnAckSchema,
@@ -62,6 +64,7 @@ import {
   PresenceInputSchema,
   queueFrameSchema,
   StartTurnAckSchema,
+  SubagentsListSchema,
   TurnTelemetryParamsSchema,
   TurnTelemetrySchema,
 } from '../schemas/chat.js';
@@ -170,6 +173,12 @@ export interface ConversationBackend {
   ): Promise<Map<string, ConversationLiveState>>;
   /** 建会话：把沙盒准备好（云沙盒还要克隆仓库、开工作分支）。 */
   provision(input: ProvisionInput): Promise<ProvisionResult>;
+  /** 列出指定父会话派生的全部子代理关联。 */
+  listSubagents(conversationId: string): Promise<SubagentLink[]>;
+  /**
+   * 按子会话 ID 查询父子关联，用于子会话流/历史/审批/提问按 `rootConversationId` 校验归属。
+   */
+  getSubagent?(childConversationId: string): Promise<SubagentLink | undefined>;
   /**
    * 把沙盒空闲计时往后推一次——只用于**轮之外**的时机（插话、排队、审批、答复）。抛了由路由吞掉：
    * 那几处的主动作已经做完了，续期失败不该让请求失败。
@@ -356,10 +365,54 @@ export const HOLDER_STATE_PATHS = [
 
 export const STREAM_PATH = '/api/chat/conversations/:id/stream';
 
+function toSubagentSummaryDto(link: SubagentLink): SubagentSummaryDto {
+  return {
+    childConversationId: link.childConversationId,
+    parentConversationId: link.parentConversationId,
+    rootConversationId: link.rootConversationId,
+    parentCallId: link.parentCallId,
+    agentName: link.agentName,
+    depth: link.depth,
+    status: link.status,
+    ...(link.usage !== undefined ? { usage: link.usage } : {}),
+    ...(link.summary !== undefined ? { summary: link.summary } : {}),
+    ...(link.escalation !== undefined ? { escalation: link.escalation } : {}),
+    createdAt: link.createdAt,
+    ...(link.settledAt !== undefined ? { settledAt: link.settledAt } : {}),
+  };
+}
+
+type AuthorizedConversation =
+  | { kind: 'root'; row: ConversationRow }
+  | { kind: 'subagent'; link: SubagentLink; rootRow: ConversationRow };
+
 export function createChatRoutes(deps: ChatRouteDeps) {
   const app = new OpenAPIHono<ChatEnv>();
   const { backend, githubApp } = deps;
   const runtime = backend.runtime;
+
+  async function resolveAuthorizedConversation(
+    conversationId: string,
+    userId: string,
+  ): Promise<AuthorizedConversation | undefined> {
+    const row = await getConversation(deps.db, conversationId, userId);
+    if (row !== undefined) {
+      return { kind: 'root', row };
+    }
+    const link = await backend.getSubagent?.(conversationId);
+    if (link === undefined) {
+      return undefined;
+    }
+    const rootRow = await getConversation(
+      deps.db,
+      link.rootConversationId,
+      userId,
+    );
+    if (rootRow === undefined) {
+      return undefined;
+    }
+    return { kind: 'subagent', link, rootRow };
+  }
 
   async function touchSandbox(
     where: string,
@@ -635,6 +688,40 @@ export function createChatRoutes(deps: ChatRouteDeps) {
     );
   });
 
+  // ---- GET /api/chat/conversations/{id}/subagents ----
+
+  const listSubagentsRoute = createRoute({
+    method: 'get',
+    path: '/api/chat/conversations/{id}/subagents',
+    tags: ['Chat'],
+    summary: 'List subagents spawned by a conversation',
+    request: { params: ConversationParamsSchema },
+    responses: {
+      200: {
+        content: { 'application/json': { schema: SubagentsListSchema } },
+        description: 'Subagents ordered by creation time',
+      },
+      401: {
+        content: { 'application/json': { schema: ErrorSchema } },
+        description: 'Unauthorized',
+      },
+      404: {
+        content: { 'application/json': { schema: ErrorSchema } },
+        description: 'Not found',
+      },
+    },
+  });
+  app.openapi(listSubagentsRoute, async (c) => {
+    const userId = c.get('userId');
+    const { id } = c.req.valid('param');
+    const authorized = await resolveAuthorizedConversation(id, userId);
+    if (authorized === undefined) {
+      return c.json({ error: 'Not found' }, 404);
+    }
+    const links = await backend.listSubagents(id);
+    return c.json({ subagents: links.map(toSubagentSummaryDto) }, 200);
+  });
+
   // ---- GET /api/chat/conversations/{id}/messages?after=<seq> ----
 
   const listMessagesRoute = createRoute({
@@ -667,8 +754,8 @@ export function createChatRoutes(deps: ChatRouteDeps) {
     const userId = c.get('userId');
     const { id } = c.req.valid('param');
     const { after } = c.req.valid('query');
-    const row = await getConversation(deps.db, id, userId);
-    if (row === undefined) {
+    const authorized = await resolveAuthorizedConversation(id, userId);
+    if (authorized === undefined) {
       return c.json({ error: 'Not found' }, 404);
     }
 
@@ -713,19 +800,19 @@ export function createChatRoutes(deps: ChatRouteDeps) {
   app.openapi(turnTelemetryRoute, async (c) => {
     const userId = c.get('userId');
     const { id, turn } = c.req.valid('param');
-    const row = await getConversation(deps.db, id, userId);
-    if (row === undefined) {
+    const authorized = await resolveAuthorizedConversation(id, userId);
+    if (authorized === undefined) {
       return c.json({ error: 'Not found' }, 404);
     }
 
     // 遥测按 runko 会话 id（functionId 的前半段）落库，而**会话 id 就是 conversationId**
-    // （框架从账本重建 `SessionState` 时直接拿它当 session id），所以这里查的就是 `row.id`。
+    // （框架从账本重建 `SessionState` 时直接拿它当 session id），所以这里查的就是 `id`。
     const reader = deps.telemetry;
     if (reader === undefined) {
       return c.json({ events: [] }, 200);
     }
     const events = reader
-      .list(row.id, turn)
+      .list(id, turn)
       .map(({ eventType, ts, payloadJson }) => ({
         eventType,
         ts,
@@ -1118,8 +1205,8 @@ export function createChatRoutes(deps: ChatRouteDeps) {
     const { id } = c.req.valid('param');
     const { after } = c.req.valid('query');
 
-    const row = await getConversation(deps.db, id, userId);
-    if (row === undefined) {
+    const authorized = await resolveAuthorizedConversation(id, userId);
+    if (authorized === undefined) {
       return c.json({ error: 'Not found' }, 404);
     }
 
@@ -1174,8 +1261,8 @@ export function createChatRoutes(deps: ChatRouteDeps) {
   app.openapi(activityRoute, async (c) => {
     const userId = c.get('userId');
     const { id } = c.req.valid('param');
-    const row = await getConversation(deps.db, id, userId);
-    if (row === undefined) {
+    const authorized = await resolveAuthorizedConversation(id, userId);
+    if (authorized === undefined) {
       return c.json({ error: 'Not found' }, 404);
     }
     const activity = await runtime.getActivity(id);
@@ -1305,8 +1392,8 @@ export function createChatRoutes(deps: ChatRouteDeps) {
     const { id, callId } = c.req.valid('param');
     const { behavior, message } = c.req.valid('json');
 
-    const row = await getConversation(deps.db, id, userId);
-    if (row === undefined) {
+    const authorized = await resolveAuthorizedConversation(id, userId);
+    if (authorized === undefined) {
       return c.json({ error: 'Not found' }, 404);
     }
 
@@ -1314,7 +1401,11 @@ export function createChatRoutes(deps: ChatRouteDeps) {
       // 把沙盒空闲计时往后推，同其它 in-turn 触点——但**绝不能拦住裁决本身**：
       // 续期抛了（沙盒已经没了、临时错误），这条挂起的工具调用照样需要被结掉，否则它一直
       // 挂到审批超时才被自动拒绝，比让 `exec()` 自己把沙盒可用性问题报成一次普通的工具失败更糟。
-      await touchSandbox('approval', id);
+      // 子会话共用根会话的沙盒，续期目标取根会话 ID。
+      await touchSandbox(
+        'approval',
+        authorized.kind === 'root' ? id : authorized.rootRow.id,
+      );
     }
 
     // 「会话内都允许」= 本次放行 + 记一条[会话级授权](docs/terms.md)。授权是 chat 层
@@ -1344,12 +1435,15 @@ export function createChatRoutes(deps: ChatRouteDeps) {
     }
 
     if (grant?.toolName !== undefined) {
+      const rootRow =
+        authorized.kind === 'root' ? authorized.row : authorized.rootRow;
       await grantConversationApproval(
         deps.db,
         id,
         userId,
         grant.toolName,
         grant.payload ?? null,
+        rootRow.provider === 'local' ? '/' : undefined,
       );
     }
 
@@ -1392,14 +1486,17 @@ export function createChatRoutes(deps: ChatRouteDeps) {
     const { id, callId } = c.req.valid('param');
     const { answer } = c.req.valid('json');
 
-    const row = await getConversation(deps.db, id, userId);
-    if (row === undefined) {
+    const authorized = await resolveAuthorizedConversation(id, userId);
+    if (authorized === undefined) {
       return c.json({ error: 'Not found' }, 404);
     }
 
     // 无条件续期（不像审批那支只在放行时续——答复总是让这一轮继续，没有「拒绝」的对应物），
-    // 同样绝不能拦住答复本身。
-    await touchSandbox('answer', id);
+    // 同样绝不能拦住答复本身。子会话共用根会话的沙盒，续期目标取根会话 ID。
+    await touchSandbox(
+      'answer',
+      authorized.kind === 'root' ? id : authorized.rootRow.id,
+    );
 
     const resolved = await runtime.submitAnswer(id, callId, answer, {
       decidedBy: userId,
