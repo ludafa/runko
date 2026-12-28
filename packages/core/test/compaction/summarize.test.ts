@@ -30,6 +30,20 @@ function textStream(text: string) {
   });
 }
 
+function reasoningOnlyStream() {
+  return simulateReadableStream({
+    chunks: [
+      { type: "stream-start" as const, warnings: [] },
+      { type: "reasoning-start" as const, id: "r1" },
+      { type: "reasoning-delta" as const, id: "r1", delta: "thinking without final text" },
+      { type: "reasoning-end" as const, id: "r1" },
+      { type: "finish" as const, finishReason: { unified: "stop" as const, raw: undefined }, usage },
+    ],
+    initialDelayInMs: null,
+    chunkDelayInMs: null,
+  });
+}
+
 function userMsg(id: string, text: string): RunkoUIMessage {
   return { id, role: "user", parts: [{ type: "text", text }] };
 }
@@ -128,6 +142,79 @@ describe("summarize & Fork 策略", () => {
 
     expect(out.summary).toBe("fallback summary");
     expect(seenToolCounts).toEqual([1, 0]);
+  });
+
+  it("带 tools + toolChoice='none' 首次返回空文本（仅 reasoning）时去掉 tools 重试一次并成功", async () => {
+    let attempts = 0;
+    const seenToolCounts: number[] = [];
+    const seenToolChoices: unknown[] = [];
+
+    const model = new MockLanguageModelV4({
+      doStream: async (options) => {
+        attempts += 1;
+        seenToolCounts.push(options.tools?.length ?? 0);
+        seenToolChoices.push(options.toolChoice);
+        if (attempts === 1) {
+          return { stream: reasoningOnlyStream() };
+        }
+        return { stream: textStream("  retry summary without tools  ") };
+      },
+    });
+
+    const echo = defineTool({
+      description: "echo",
+      inputSchema: z.object({ text: z.string() }),
+      execute: () => "ok",
+    });
+
+    const out = await runDefaultCompactionStrategy({
+      model,
+      system: "system prompt",
+      messages: [userMsg("u1", "first")],
+      tools: { echo },
+      trigger: "manual",
+    });
+
+    expect(out.summary).toBe("retry summary without tools");
+    expect(attempts).toBe(2);
+    expect(seenToolCounts).toEqual([1, 0]);
+    // AI SDK 在未传 toolChoice 时向模型层归一化为 { type: "auto" }。
+    expect(seenToolChoices).toEqual([{ type: "none" }, { type: "auto" }]);
+  });
+
+  it("首次带 tools 与第二次无 tools 重试均返回空文本时抛出错误且只调两次模型", async () => {
+    let attempts = 0;
+    const seenToolCounts: number[] = [];
+    const seenToolChoices: unknown[] = [];
+
+    const model = new MockLanguageModelV4({
+      doStream: async (options) => {
+        attempts += 1;
+        seenToolCounts.push(options.tools?.length ?? 0);
+        seenToolChoices.push(options.toolChoice);
+        return { stream: reasoningOnlyStream() };
+      },
+    });
+
+    const echo = defineTool({
+      description: "echo",
+      inputSchema: z.object({ text: z.string() }),
+      execute: () => "ok",
+    });
+
+    await expect(
+      runDefaultCompactionStrategy({
+        model,
+        system: "system prompt",
+        messages: [userMsg("u1", "first")],
+        tools: { echo },
+        trigger: "auto",
+      }),
+    ).rejects.toThrow("Compaction summary model returned empty text.");
+
+    expect(attempts).toBe(2);
+    expect(seenToolCounts).toEqual([1, 0]);
+    expect(seenToolChoices).toEqual([{ type: "none" }, { type: "auto" }]);
   });
 
   it("executeCompaction 生成带框定导语与 compaction metadata（无 turn/status）的检查点", async () => {

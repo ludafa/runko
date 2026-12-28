@@ -160,6 +160,12 @@ export async function runDefaultCompactionStrategy(
       }
       const trimmed = summary.trim();
       if (trimmed.length === 0) {
+        // 部分 OpenAI 兼容推理模型附带 tools 时会忽略 `toolChoice: "none"` 并输出空文本，
+        // 降级去掉 tools 重试一次（与 `isToolChoiceIncompatibleError` 路径一致）。
+        if (hasTools && !toolsDropped) {
+          toolsDropped = true;
+          continue;
+        }
         throw new Error("Compaction summary model returned empty text.");
       }
       return { summary: trimmed };

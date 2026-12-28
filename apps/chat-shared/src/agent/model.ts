@@ -107,6 +107,8 @@ export function resolveModel(env: EnvLike = processEnv()): LanguageModel {
     const compatible = createOpenAICompatible({
       name: 'openai-compatible',
       baseURL,
+      // 流式响应需显式开启 includeUsage，否则服务端不下发 stream_options.include_usage，用量统计为空。
+      includeUsage: true,
       ...(apiKey !== undefined ? { apiKey } : {}),
     });
     return compatible.chatModel(modelId);
