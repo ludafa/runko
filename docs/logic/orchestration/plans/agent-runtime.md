@@ -66,6 +66,7 @@ related: ["logic/orchestration/features/agent-runtime.md", "logic/orchestration/
 
 | 日期 | 变更 |
 |---|---|
+| 2026-12-27 | **完整档[子代理](../../../terms.md)运行时交付**（[subagent](./subagent.md)）：`@runko/agent` 落地 `SubagentLink` / `SubagentLinkStore` 可选契约、`PrepareTurnContext.subagent`、[子代理五件套](../../../terms.md)（`spawn-agent` / `message-agent` / `wait-agent` / `stop-agent` / `list-agents`，固定 `tools` 列表与 `list-agents` 防轮询）、默认[同节点亲和](../../../terms.md) `localDispatcher`、`awaiting-subagent` / `awaiting-parent` [等待子代理挂起](../../../terms.md)（与 `awaiting-human` 语义解耦）、HITL 三档（[审批冒泡](../../../terms.md) `bubble` / `auto-deny` / `escalate`）、[级联停止](../../../terms.md)与崩溃恢复通知父会话；`@runko/persist-kysely`（独立 `agent_subagent_links` 表及三条索引）与 `@runko/persist-mongo` 完成持久化实现；`@runko/durable-object` 支持注入 `subagents` 与 `subagentDispatcher`（多 DO RPC + `alarm()` 兜底唤醒） |
 | 2026-08-16 | 三份文档落地；范围定在 K1+K2+K4+K7，K3/K5/K6 显式推迟并写明理由 |
 | 2026-08-16 | `packages/agent` 落地：四种宿主能力接口 + 三样内置实现 + 一轮的一生 + 队列编排 + 人在回路桥 + 停止/交权/崩溃恢复，61 个单测跑绿 |
 | 2026-08-16 | `apps/node-server` 迁移完成：删 `turn-runner/`（9 文件）、`turn-launcher.ts`、`crash-recovery.ts`，换成 `agent/runtime.ts` + `agent/persistence.ts`；`routes/chat.ts` 全部端点改走 runtime；账本从此只写 `kind='message'` 行 |

@@ -12,7 +12,7 @@ related: ["ingress/features/chat-webapp.md", "ingress/plans/chat-webapp.md", "ar
 
 > 相关：[产品视角](../features/chat-webapp.md) · [施工进展](../plans/chat-webapp.md) · 可观测性（工具计时 + server 日志，§11）拆单见 [plans/chat-observability](../plans/chat-observability.md)
 > 依赖：[core-sdk](../../logic/engine/features/core-sdk.md)（`@runko/sdk`/`@runko/core`：[agent](../../terms.md)/[loop](../../terms.md)/[session](../../terms.md)/[chunk](../../terms.md)）· [sandbox](../../host/contract/features/sandbox.md)（`@runko/sandbox-vercel`：[工作区](../../terms.md) = [RunkoFS / RunkoExec](../../terms.md)）
-> 被增强：[turn-checkpoint](../../logic/orchestration/features/turn-checkpoint.md)（[代码快照](../../terms.md)/[保活](../../terms.md)）· [single-ledger](../../logic/orchestration/features/single-ledger.md)（[UIMessage 单账本](../../terms.md)，P13-5 已落地）· [compaction](../../logic/engine/features/compaction.md)（[上下文压缩](../../terms.md)）
+> 被增强：[turn-checkpoint](../../logic/orchestration/features/turn-checkpoint.md)（[代码快照](../../terms.md)/[保活](../../terms.md)）· [single-ledger](../../logic/orchestration/features/single-ledger.md)（[UIMessage 单账本](../../terms.md)，P13-5 已落地）· [compaction](../../logic/engine/features/compaction.md)（[上下文压缩](../../terms.md)）· [subagent](../../logic/orchestration/features/subagent.md)（[子代理](../../terms.md)）
 
 本文档以 **P13-5 迁移后的现状**（UIMessage 单[账本](../../terms.md) + [chunk](../../terms.md) 帧流）为准。文末保留 P13-5 之前的 wire 事件模型作为历史与动机记录（`SessionEvent` 镜像 / `user.message`·`turn.result` 哨兵 / `nimbo_state_json` 独立存档等，均已被取代）。
 
@@ -491,6 +491,14 @@ chat 应用复用 `@runko/core` 与 `@runko/agent` 的压缩能力，**持久化
 - **共用路由与模型装配**（`apps/chat-shared`）：`POST /api/chat/conversations/:id/compact` 加入 `HOLDER_STATE_PATHS` 随 `holderGate` 转发给持有者；`CompactAck` 在 HTTP wire 上将 `continued` 收敛为布尔值（`true` 表示续跑轮已起轮）；`resolveModelContextWindow(env)` 读取正整数 `RUNKO_CONTEXT_WINDOW`（缺省 `128_000`），`turn-assembly.ts` 通过 `TurnPreparation.compaction` 逐轮透传，并在 `mergeHooks` 中转发 `onCompactionStarted` / `onCompactionCompleted` / `onCompactionFailed`；`demo-model.ts` 识别压缩 Fork 提示词返回确定性六段摘要，并按提示词体积估算 `inputTokens`。
 - **Cloudflare 版**（`apps/cloudflare-server`）：`ConversationObject.compact()` 透传 `#runtime.compact()` 并触发 `#scheduleSync()`，`ConversationObjectRpc` 同步暴露 `compact`。
 - **前端**（`apps/web`）：`useChatMessages` 拦截 `/compact`（压完即停）与 `/compact <指令>`（`instructions` 与 `continueWith` 同传），消费瞬态 `data-compaction-status` 帧驱动 `TimelineView` 的 `正在压缩上下文…` 提示；`MessageLedger` 对携带 `metadata.compaction` 的检查点消息跳过 `onUserMessage`（避免误弹乐观用户回显）；`MessageEntry` 优先渲染基于 `@/components/ui/collapsible` 的 `CompactionCard`（默认折叠展示触发方式、摘要条数、token 变化与耗时，展开查看可选压缩指令与完整摘要）。
+
+## 13. [子代理（subagent）](../../terms.md)接入
+
+chat 应用在 Node 与 Cloudflare 双端接入 `@runko/agent` 完整档[子代理](../../terms.md)能力：
+
+- **共用端点与装配**（`apps/chat-shared`）：新增 `GET /api/chat/conversations/:id/subagents`（`routes/chat.ts`，读取 `SubagentLinkStore` 列表返回 `SubagentsListSchema`），同时扩展 `backend.getSubagent?` 支撑点开[子会话](../../terms.md)直播与审批时的根会话属主校验；`subagent-catalog.ts` 从工作区加载 `.agents/agents/*.md` 定义与并发/深度上限，在 `RUNKO_DEFAULT_SUBAGENTS=1` 时补充 4 个内置示例角色（`DEFAULT_SUBAGENTS`，工作区同名角色优先覆盖）——`research`（只读 `inherit` + `auto-deny`）、`coder`（`overlay` + `bubble`）、`reviewer`（只读 `inherit` + `escalate`）与 `worker`（`overlay` + `auto-deny`），且各自 `description` 自描述 `hitl` 策略；`turn-assembly.ts` 按 `inherit`（只读包装）/ `overlay`（`OverlayFS`）装配子工作区，并在调用 `hasConversationGrant` 时传入 `[parentConversationId, rootConversationId]` 实现 `conversation_grants` **只读继承**（子会话内新授仅写子自身，不反向放大父权限）；针对[本地沙盒](../../terms.md)（`provider === 'local'`），调用 `conversation-grants.ts` 时传入可选 `defaultCwd: '/'`，仅在 `local` 沙盒的[分段授权](../../terms.md)键中将省略或空串 `cwd` 归一化为 `'/'` 以消除显式 `cwd: "/"` 与省略 `cwd` 的失配（不改整串键，也不放宽非 `local` 仓库沙盒的授权键）；`model.ts` 在 `openai-compatible` 提供方显式开启 `includeUsage: true` 以确保流式响应上报用量统计；`demo-model.ts` 支持 `spawn:` / `spawn-async:` / `spawn-parallel:` / `msg-agent:` / `wait-agents:` / `stop-agent:` / `list-agents:` 演示指令。
+- **Cloudflare 版**（`apps/cloudflare-server`）：新增 D1 迁移 `0002_subagent_links.sql` 承载共享 `agent_subagent_links` 表，跨[会话对象](../../terms.md)经 stub RPC 与 `alarm()` 兜底唤醒父会话。
+- **前端与设计预览**（`apps/web`）：新增 `subagent-card.tsx`（折叠引用卡片、并行进度组及同级冒泡审批卡片 `subagent-approval-card`）、`subagent-drawer.tsx`（按需挂载并经 `use-subagent-stream.ts` 订阅子会话账本与 `diff()` 视图）、`subagent-overview-dialog.tsx` 与 `subagent-status-badge.tsx`；时间线区分 `waiting-for-subagent` 提示与等人提示；`design-preview.tsx`（`/design`）与 `fixtures/design-preview-data.ts` 补齐子代理静态预览状态。
 
 ---
 

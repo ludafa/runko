@@ -435,6 +435,7 @@ ls docs/logic/orchestration/*/            # 轮编排的三视角文档一把捞
 | **sandbox-keepalive**（沙盒保活） | [功能](./logic/orchestration/features/sandbox-keepalive.md) · [技术](./logic/orchestration/tech/sandbox-keepalive.md) · [施工](./logic/orchestration/plans/sandbox-keepalive.md) |
 | **turn-checkpoint**（每轮代码快照） | [功能](./logic/orchestration/features/turn-checkpoint.md) · [技术](./logic/orchestration/tech/turn-checkpoint.md) · [施工](./logic/orchestration/plans/turn-checkpoint.md) |
 | **graceful-shutdown**（优雅关闭与崩溃恢复） | [功能](./logic/orchestration/features/graceful-shutdown.md) · [技术](./logic/orchestration/tech/graceful-shutdown.md) · [施工](./logic/orchestration/plans/graceful-shutdown.md) |
+| **subagent**（子代理） | [功能](./logic/orchestration/features/subagent.md) · [技术](./logic/orchestration/tech/subagent.md) · [施工](./logic/orchestration/plans/subagent.md) |
 
 ### agent 逻辑层 · 归属仲裁（`@runko/agent` + 随宿主变化的实现）
 

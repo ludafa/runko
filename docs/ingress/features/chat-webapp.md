@@ -12,7 +12,7 @@ related: ["ingress/plans/chat-webapp.md", "ingress/tech/chat-webapp.md", "archit
 
 > 相关：[技术方案](../tech/chat-webapp.md) · [施工进展](../plans/chat-webapp.md)
 > 依赖：[core-sdk](../../logic/engine/features/core-sdk.md)（runko agent SDK，驱动对话的 [agent](../../terms.md)/[loop](../../terms.md)/[turn](../../terms.md)）· [sandbox](../../host/contract/features/sandbox.md)（Vercel 沙盒，代码真身所在）
-> 被增强：[turn-checkpoint](../../logic/orchestration/features/turn-checkpoint.md)（每轮代码快照保活）· [single-ledger](../../logic/orchestration/features/single-ledger.md)（UIMessage 单账本，P13-5 已落地）· [compaction](../../logic/engine/features/compaction.md)（长会话上下文压缩）· [chat-ui](./chat-ui.md)（chat 页面的界面语言，2026-07-25 改版）
+> 被增强：[turn-checkpoint](../../logic/orchestration/features/turn-checkpoint.md)（每轮代码快照保活）· [single-ledger](../../logic/orchestration/features/single-ledger.md)（UIMessage 单账本，P13-5 已落地）· [compaction](../../logic/engine/features/compaction.md)（长会话上下文压缩）· [subagent](../../logic/orchestration/features/subagent.md)（子代理折叠卡片、按需抽屉与审批冒泡）· [chat-ui](./chat-ui.md)（chat 页面的界面语言，2026-07-25 改版）
 
 > **界面呈现细节看 [chat-ui](./chat-ui.md)**：本文讲这个应用**做什么**（端点、生命周期、人在回路的行为语义），chat-ui 讲它**长什么样**（[轨道](../../terms.md)、[打断](../../terms.md)、[信号色](../../terms.md)、[指令块](../../terms.md)）。下文出现的界面描述若与 chat-ui 冲突，以 chat-ui 为准。
 
@@ -43,7 +43,8 @@ Seed 骨架：https://github.com/ludafa/hono-mono-starter （Hono + zod-openapi 
 6. **发出去就立刻有反馈**：你那条消息在按下回车的**同一帧**就出现在对话流里，紧接着 AI 侧出现一格「**正在准备…**」。这段时间服务端在取沙盒、装配这一轮（沙盒是冷的时候可能要几秒到几十秒），agent 还没开始跑——所以这里刻意不写「思考中」，那是假的。等这一轮真正出第一个动作，这格占位就被真的内容顶替。排队的消息轮到它自动发出时，也是同样的占位。
 7. **持久化：刷新 / 重连可回放，进程重启可恢复**：会话与全部账本数据落 SQLite。刷新页面、HMR、网络抖动都不会丢进行中这一轮的后续输出——重连后先 [回放](../../terms.md)历史、再续接直播（断线可续，见「成功标准」）。
 8. **上下文压缩（`/compact` 与自动压缩）**：长对话逼近窗口上限时，系统在直播流展示「正在压缩上下文…」紧凑进度提示，完成后落入默认折叠的「已自动压缩上下文 / 已触发溢出兜底压缩」分隔卡片（展示摘要条数、前后估算 token 与耗时，展开可见完整摘要），且压缩前的完整历史永远保留。用户也可在输入框手动输入 `/compact`（压完即停；空会话零模型调用并提示「暂无可压缩的对话」）或 `/compact <要求或下一项任务>`（压完即续，按指令生成摘要并在同一归属下立即开启下一轮）。轮运行中、等待审批/提问挂起态或交权待接手态下不可压缩（返回 409 并提示稍后再试）。详见 [features/compaction](../../logic/engine/features/compaction.md)。
-9. **沙盒生命周期对用户透明**：
+9. **[子代理](../../terms.md)协作（折叠卡片、按需抽屉与[审批冒泡](../../terms.md)）**：主时间线只渲染轻量的子代理折叠卡片与并行进度组（父[账本](../../terms.md)不塞入中间翻文件噪音）；点开卡片才展开右侧抽屉按需订阅该[子会话](../../terms.md)的直播流与 `diff()` 改动视图；子代理触发需审批操作时，审批卡片实时冒到父会话卡片下方供用户原地裁决（并只读继承父会话的[会话级授权](../../terms.md)）；父轮在等待子代理完成时显示「等待子代理完成」而不是「在等你回复」。零配置[演示模型](../../terms.md)内置 `spawn:` / `spawn-async:` / `spawn-parallel:` / `msg-agent:` / `wait-agents:` / `stop-agent:` / `list-agents:` 指令，开发期 `/design` 预览页也覆盖子代理全部界面状态。详见 [features/subagent](../../logic/orchestration/features/subagent.md)。
+10. **沙盒生命周期对用户透明**：
    - 会话活跃期间沙盒保持激活（每条消息滚动续期）。
    - 不活跃达到阈值后沙盒**[休眠](../../terms.md)**（Vercel persistent 沙盒自动停机存[平台快照](../../terms.md)），用户无需操作。
    - 用户回来继续对话时自动**[唤醒](../../terms.md)**——**分支代码原样还原**（含未提交改动，从快照恢复）。会话状态徽标显示 active / sleeping，唤醒时 UI 提示「沙盒恢复中…」。
@@ -64,6 +65,7 @@ Seed 骨架：https://github.com/ludafa/hono-mono-starter （Hono + zod-openapi 
 | `POST /api/chat/sessions/{id}/approvals/{callId}` | 对一个待处理审批请求裁决（`allow` 允许本次 / `allow-session` 会话内都允许该具体调用 / `deny` 拒绝，可带理由）。响应只是 ack，结果经直播流的审批 chunk 送达。 |
 | `POST /api/chat/sessions/{id}/questions/{callId}` | 回答一个待处理的 ask-user 提问。响应只是 ack，结果经直播流的 `tool-ask-user` 部件送达。 |
 | `POST /api/chat/conversations/{id}/compact` | 手动触发[上下文压缩](../../terms.md)（入参 `{ instructions?, continueWith? }`）：成功或空会话跳过返回 200（`continued: true` 表示已紧接着起轮），运行中/挂起/交权态返回 409，节点下线或由他人持有返回 503。 |
+| `GET /api/chat/conversations/{id}/subagents` | 列出当前会话派出的[子代理](../../terms.md)清单（状态、角色、汇总用量与结论摘要，供界面总览与卡片回放，不占模型上下文）。 |
 
 > 说明：`status` 里的 `sleeping` 是**读时派生**的——休眠发生在 Vercel 侧（空闲超时到点自动停机存快照），服务端没有定时器去翻这个字段；所以一个存着 `active` 但空闲窗口已过的会话，读出来会呈现为 `sleeping`。下一条消息的 acquire 会唤醒沙盒并把它翻回 `active`。
 

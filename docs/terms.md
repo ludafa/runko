@@ -284,3 +284,20 @@
 | **包裹（wrap）** | — | [订阅者](#十四可观测性)可选实现的一个方法：框架把「一整轮」或「单次工具执行」这段代码交给它，由它在自己的上下文里执行。OTel 靠它把「轮」设成当前 span，AI SDK 在这一轮里建的模型调用 span 才会自动挂到下面。只在这两处有，叶子操作（租约、写账本）不包。 |
 | **调用链载体（trace carrier）** | — | 一段**不透明的字符串键值**（比如 W3C 的 `traceparent`），代表「触发这件事的那次请求在调用链里的位置」。消息进[待发队列](#一agent-运行的基本单位)时由[订阅者](#十四可观测性)的 `capture` 抓出来，随输入存进队列项；出队起轮时交还给订阅者，用来把这一轮和原请求连起来（OTel 里是 span link）。框架只存、只传、不解释。 |
 | **runko 通道（runko channel）** | — | 框架在有 `node:diagnostics_channel` 的运行环境里**额外**发布事件的出口，名字以 `runko:` 开头（`runko:turn`、`runko:tool` 两个 `TracingChannel`，加一个收全部点状事件的 `runko:event`）。进程级、零配置：Sentry 这类厂商直接订阅就能收到，不用改宿主代码。没人订阅时不发布；运行环境没有这个模块时整个出口不存在。 |
+
+## 十五、子代理（subagent）
+
+> 见 [子代理（subagent） · 功能](./logic/orchestration/features/subagent.md)。
+
+| 主术语 | 同义词（退役） | 大白话定义 |
+|---|---|---|
+| **子代理（subagent）** | — | 由父 agent 派生出去、在独立上下文窗口里完成子任务并只回传精炼结论的专职 agent。核心价值是隔离探索噪音、保住主对话的注意力预算，其次才是并行提速与角色/权限分工。 |
+| **子代理定义（`SubagentDefinition` / `defineSubagent`）** | — | 一个子代理角色的纯声明配置（名称、说明、模型、工具裁剪、工作区隔离策略、人在回路策略、步数上限等），与 `AgentDefinition` 同构、无运行状态；也可通过仓库 `.agents/agents/*.md` 声明加载。 |
+| **子会话（child conversation）** | — | 完整档（`@runko/agent`）下承载一个子代理生命周期的独立[会话](#一agent-运行的基本单位)（拥有独立 `childConversationId`、[账本](#三数据存哪怎么传)、[归属仲裁](#十三架构分层)与[裁决表](#三数据存哪怎么传)），通过[子代理关系表](#十五子代理subagent)挂在父会话下。 |
+| **子代理关系表（`SubagentLink` / `SubagentLinkStore`）** | — | 持久化父会话与子会话映射关系的薄表：记录 `parentConversationId`、`parentCallId`、`childConversationId`、`rootConversationId`、角色名、`depth`、运行状态、汇总用量与结论摘要，供恢复查表、级联停止、并发计总与界面展示使用。 |
+| **子代理五件套（`spawn-agent` / `message-agent` / `wait-agent` / `stop-agent` / `list-agents`）** | — | 暴露给父模型的条件内置泛型工具集：拉起、续聊、等待、叫停与只读盘点子代理。轻档（`@runko/core`）仅激活同步版 `spawn-agent`；完整档（`@runko/agent`）从第 1 轮起将 5 个工具固定放进 `tools` 列表，不在会话中途动态增删（避免打碎[前缀缓存](#七上下文压缩compaction)）。 |
+| **同节点亲和（same-node affinity）** | — | Node / Docker / k8s 多副本下的硬性执行要求：父会话派出的子会话默认在**父会话所在的同一个节点**就地拉起并运行（复用热沙盒连接与 `OverlayFS`、零跨网延迟、本地毫秒级级联停止），框架**不**自建跨节点派发器；仅在[挂起](#十三架构分层)恢复或[节点下线](#十验证与示例脚本)[交权](#十三架构分层)时，靠独立租约自然落到其他存活副本。 |
+| **嵌套深度（nesting depth / `depth`）** | — | 一个子代理距根会话（`depth = 0`）的派生层级。数据字段一律存整数 `depth`，默认上限 `maxDepth = 1`（禁子生孙）；放开 `> 1` 时配合「按角色显式授权」与「按根会话 `rootConversationId` 计总并发」两把锁防指数爆炸。 |
+| **等待子代理挂起（`awaiting-subagent`）** | — | 基于现有通用[挂起](#十三架构分层)机制扩展的挂起场景：父轮调用 `wait-agent`（或超内存窗口的同步 `spawn-agent`）后落盘退出、释放归属，等对应子会话全部完结后由 `advance(parentId)` 唤醒恢复轮结清悬空调用。语义上与「等人（`awaiting-human`）」解耦，不会把等待子代理误报为「在等你回复」。 |
+| **级联停止（cascade abort）** | — | 用户对父会话触发[停止](#一agent-运行的基本单位)（或删除父会话）时，通过[子代理关系表](#十五子代理subagent)连带中止其名下全部活跃子会话（及后代），防止子代理变成后台孤儿继续消耗额度或修改工作区。 |
+| **审批冒泡（approval bubbling）** | — | 子代理在[人在回路](#四审批human-in-the-loop)下的默认前台策略（`bubble`）：子会话触发 `review` 或 `ask-user` 时记录到子裁决表、把卡片实时冒到父会话界面供用户原地裁决，并只读继承父会话的[会话级授权](#四审批human-in-the-loop)；另有后台严格拒绝（`auto-deny`）与上报父代理代答（`escalate`）两档可选。 |
