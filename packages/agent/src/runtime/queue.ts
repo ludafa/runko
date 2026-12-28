@@ -11,10 +11,17 @@ import { pendingCallIds, resolveResumeTarget } from "@runko/core";
 import type { CallOutcome, RunkoUIMessage, Settlement } from "@runko/core";
 
 import { describeError } from "../logger.js";
-import type { DecisionRecord, DecisionStore } from "../persistence.js";
+import type { DecisionRecord, DecisionStore, SubagentLink } from "../persistence.js";
 import type { EnqueueResult, Frame, QueuedInput, TurnInput, TurnStatus } from "../types.js";
 import type { RuntimeContext } from "./context.js";
-import { appendInterruptedMarker, needsContinuation, pendingCallIdsAtLedgerEnd, readLedgerEnd } from "./interrupted-marker.js";
+import {
+  appendInterruptedMarker,
+  classifyPendingCalls,
+  listPendingCalls,
+  needsContinuation,
+  pendingCallIdsAtLedgerEnd,
+  readLedgerEnd,
+} from "./interrupted-marker.js";
 import { handOffSettledTurn, markAwaitingTakeover, readTailSettlement, requestTakeover, TAIL_UNKNOWN_MESSAGE } from "./handover.js";
 import { requeueInputsBack } from "./requeue.js";
 import { settleOrphanedDecisionsSafely } from "./orphaned-decisions.js";
@@ -22,6 +29,12 @@ import { ASK_USER_TIMEOUT_MESSAGE } from "./ask-user.js";
 import { ABORT_REASON_HOLDER_LOST, ABORT_REASON_SHUTDOWN } from "./reasons.js";
 import { createActiveTurn } from "./registry.js";
 import type { ActiveTurn } from "./registry.js";
+import {
+  formatSubagentSummary,
+  isSubagentCallReady,
+  readPendingSubagentLinks,
+  summaryToJson,
+} from "./subagent-bridge.js";
 import { driveTurn, nextTurnNumber } from "./turn.js";
 
 const LOG_SCOPE = "agent:queue";
@@ -34,10 +47,15 @@ export interface EnqueueOptions {
 type StartOutcome =
   | { started: true }
   /**
-   * `awaiting_human`：账本末尾有悬空调用（[挂起](../../../../docs/terms.md)在等人，或[工具收尾](../../../../docs/terms.md)
-   * 在等结果），只能跑恢复轮。`unfinished`：上一轮[交权](../../../../docs/terms.md)了、还没接着跑完。两种都不能开普通轮。
+   * `awaiting_human`：账本末尾有等人/工具收尾悬空调用，只能跑恢复轮。
+   * `awaiting_subagent`：账本末尾仅在等待子代理结果，与等人语义严格解耦。
+   * `unfinished`：上一轮[交权](../../../../docs/terms.md)了、还没接着跑完。
    */
-  | { started: false; reason: "busy" | "shutting_down" | "held_by_other" | "awaiting_human" | "unfinished"; holder?: string };
+  | {
+      started: false;
+      reason: "busy" | "shutting_down" | "held_by_other" | "awaiting_human" | "awaiting_subagent" | "unfinished";
+      holder?: string;
+    };
 
 /**
  * 起一轮。
@@ -90,10 +108,11 @@ export async function startTurn(ctx: RuntimeContext, conversationId: string, inp
     await backOut(ctx, turn);
     throw error;
   }
-  if (pendingCallIds(tail).length > 0) {
+  const pendingKind = classifyPendingCalls(tail);
+  if (pendingKind !== "none") {
     await backOutWaiting(ctx, turn);
     await resumeIfAnsweredMeanwhile(ctx, conversationId);
-    return { started: false, reason: "awaiting_human" };
+    return { started: false, reason: pendingKind === "awaiting_subagent" ? "awaiting_subagent" : "awaiting_human" };
   }
   // 上一轮交权了还没接着跑：先把它跑完，这条新消息排在后面（接着跑的那一轮收尾时出队）。
   // 调用方负责把它入队并推一把（`advance` 会先接着跑）。
@@ -295,6 +314,10 @@ export async function runToCompletion(ctx: RuntimeContext, turn: ActiveTurn): Pr
   }
   turn.markSettled();
 
+  // ③½ 若本轮属于子会话且未接着在本进程内链式跑下一条排队消息，更新 `SubagentLink`、推送进度并唤醒父会话。
+  //      排在 `grant.release()` 之后，确保父会话立即续聊子会话时不会撞上刚结束这一轮的租约。
+  await step("notify-subagent-settled", () => ctx.subagents.onChildTurnSettled(ctx, conversationId, status, []));
+
   // ④ 通知排在起下一轮**之前**（理由见 `notifySettled`）。上面接着跑的那条路要是已经通知过，这里不再重复。
   notifySettled();
 
@@ -398,11 +421,12 @@ export async function settleDisplacedTurn(ctx: RuntimeContext, turn: ActiveTurn)
     const marker = await appendInterruptedMarker(ctx.persistence, turn.grant, ABORT_REASON_HOLDER_LOST);
     if (!marker.written) {
       // 挂起中的会话不补标记——崩掉的是一次没做完的恢复，这是正常分支，不是故障。
-      const log = marker.reason === "awaiting_human" ? ctx.logger.info : ctx.logger.warn;
+      const log = marker.reason === "awaiting_human" || marker.reason === "awaiting_subagent" ? ctx.logger.info : ctx.logger.warn;
       log.call(ctx.logger, LOG_SCOPE, "did not settle the displaced holder's turn", { conversationId, reason: marker.reason });
       return;
     }
     publish(ctx, conversationId, { kind: "message", seq: marker.seq, message: marker.message });
+    await ctx.subagents.onChildOrphanRecovered(conversationId, ABORT_REASON_HOLDER_LOST);
     ctx.logger.warn(LOG_SCOPE, "took over from a stale holder, settled its turn as interrupted", {
       conversationId,
       ...(turn.takeover?.holder !== undefined ? { previousHolder: turn.takeover.holder } : {}),
@@ -546,6 +570,7 @@ export async function startResume(
     callId: picked.callId,
     settlement: picked.settlement,
     ...(picked.also !== undefined && picked.also.length > 0 ? { also: picked.also } : {}),
+    ...(picked.subagentLinks !== undefined && picked.subagentLinks.length > 0 ? { subagentLinks: picked.subagentLinks } : {}),
   };
   if (picked.stopAfterSettle) {turn.stopAfterSettle = true;}
   turn.input = { text: "", ...(picked.decidedBy !== undefined ? { userId: picked.decidedBy } : {}) };
@@ -566,8 +591,10 @@ interface AnsweredCall {
   decidedBy: string | undefined;
   /** 工具收尾期间用户按了停止：结清之后就停，不再调模型。 */
   stopAfterSettle: boolean;
-  /** 同一轮里一起结清的另外几条工具收尾。 */
+  /** 同一轮里一起结清的另外几条工具收尾或子代理等待调用。 */
   also?: { callId: string; outcome: CallOutcome }[];
+  /** 本次恢复结清的子代理调用关联明细（用于收尾同步 `data-subagent-ref` 与 `subagentUsage`）。 */
+  subagentLinks?: { callId: string; links: SubagentLink[] }[];
 }
 
 /**
@@ -616,7 +643,78 @@ async function findAnsweredCall(
     return { callId: firstTail.callId, settlement: firstTail.outcome, decidedBy: undefined, stopAfterSettle, also: otherTails };
   }
 
+  // 第 2 路：`persistence.subagents`（只匹配执行挂起态的 `spawn-agent` / `wait-agent`，审批中的仍归第 3 路）。
+  const pendingInfos = listPendingCalls(ledgerTail);
+  const subagentCallIds = new Set<string>();
+  const subagentStore = ctx.persistence.subagents;
+  if (subagentStore !== undefined) {
+    const fromSubagents: { callId: string; outcome: CallOutcome; links: SubagentLink[] }[] = [];
+    for (const call of pendingInfos) {
+      if (!call.isSubagentWait) {continue;}
+      subagentCallIds.add(call.callId);
+      const read = await readPendingSubagentLinks(subagentStore, conversationId, call);
+      if (read.kind === "empty") {
+        if (opts.quiet !== true) {
+          ctx.logger.warn(LOG_SCOPE, "suspended spawn-agent call has no SubagentLink rows; skipping", {
+            conversationId,
+            callId: call.callId,
+          });
+        }
+        continue;
+      }
+      if (read.kind === "invalid") {
+        if (opts.quiet !== true) {
+          ctx.logger.warn(LOG_SCOPE, "suspended wait-agent call has invalid input; skipping", {
+            conversationId,
+            callId: call.callId,
+          });
+        }
+        continue;
+      }
+      if (read.kind === "missing") {
+        const outcome: CallOutcome = {
+          kind: "error",
+          errorText: `One or more waited subagents no longer exist or do not belong to this conversation: ${read.missingIds.join(", ")}.`,
+        };
+        if (canResume(ledgerTail, call.callId, outcome)) {
+          fromSubagents.push({ callId: call.callId, outcome, links: [] });
+        }
+        continue;
+      }
+      if (!isSubagentCallReady(read.links)) {continue;}
+      const output =
+        call.toolName === "spawn-agent" && read.links.length === 1 && read.links[0] !== undefined
+          ? summaryToJson(formatSubagentSummary(read.links[0]))
+          : { agents: read.links.map((link) => summaryToJson(formatSubagentSummary(link))) };
+      const outcome: CallOutcome = { kind: "output", output };
+      if (!canResume(ledgerTail, call.callId, outcome)) {
+        if (opts.quiet !== true) {
+          ctx.logger.warn(LOG_SCOPE, "subagent result cannot settle its call; skipping", {
+            conversationId,
+            callId: call.callId,
+          });
+        }
+        continue;
+      }
+      fromSubagents.push({ callId: call.callId, outcome, links: read.links });
+    }
+    const [firstSubagent, ...otherSubagents] = fromSubagents;
+    if (firstSubagent !== undefined) {
+      return {
+        callId: firstSubagent.callId,
+        settlement: firstSubagent.outcome,
+        decidedBy: undefined,
+        stopAfterSettle: false,
+        also: otherSubagents.map((entry) => ({ callId: entry.callId, outcome: entry.outcome })),
+        subagentLinks: fromSubagents
+          .filter((entry) => entry.links.length > 0)
+          .map((entry) => ({ callId: entry.callId, links: entry.links })),
+      };
+    }
+  }
+
   for (const callId of pending) {
+    if (subagentCallIds.has(callId)) {continue;}
     const record = await ctx.persistence.decisions.get(conversationId, callId);
     if (record?.decidedAt === undefined) {continue;}
     const settlement = settlementFromRecord(record);
@@ -770,11 +868,17 @@ export async function startNextQueued(ctx: RuntimeContext, conversationId: strin
     await startContinuation(ctx, conversationId);
     return;
   }
-  if (outcome.reason === "awaiting_human") {
-    // 挂起中：放回队首，等人答完、恢复轮收尾时再取。这是正常状态，不是故障。
+  if (outcome.reason === "awaiting_human" || outcome.reason === "awaiting_subagent") {
+    // 挂起中：放回队首，待人工答复或子代理完结、恢复轮收尾时再取。这是正常状态，不是故障。
     const restored = await ctx.persistence.queue.requeueFront(conversationId, item);
     publish(ctx, conversationId, { kind: "queue", queue: restored });
-    ctx.logger.info(LOG_SCOPE, "conversation is waiting for a human, queued input put back", { conversationId, itemId: item.id });
+    ctx.logger.info(
+      LOG_SCOPE,
+      outcome.reason === "awaiting_subagent"
+        ? "conversation is waiting for subagents, queued input put back"
+        : "conversation is waiting for a human, queued input put back",
+      { conversationId, itemId: item.id },
+    );
     return;
   }
   // `busy`/`held_by_other`：别人已经在跑这个会话了——放回队首，那一轮收尾时会取到它。
@@ -820,6 +924,16 @@ export async function enqueue(
   }
   if (outcome.reason === "unfinished") {
     // 上一轮交权了还没接着跑完：这条排队，`enqueueOnly` 的那一脚会先把上一轮接着跑完。
+    return await enqueueOnly(ctx, conversationId, input);
+  }
+  if (outcome.reason === "awaiting_subagent") {
+    if (!ctx.queue.enabled) {
+      return {
+        mode: "rejected",
+        reason: "busy",
+        message: "This conversation is waiting for subagents to finish; wait for them to complete first (queueing is disabled).",
+      };
+    }
     return await enqueueOnly(ctx, conversationId, input);
   }
   if (outcome.reason === "awaiting_human") {

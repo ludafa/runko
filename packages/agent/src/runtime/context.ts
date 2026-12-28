@@ -8,13 +8,14 @@ import type { Logger } from "../logger.js";
 import type { Persistence } from "../persistence.js";
 import type { TurnPreparer } from "../prepare.js";
 import type { StreamFanout } from "../stream.js";
-import type { TurnInput, TurnStatus } from "../types.js";
+import type { EnqueueResult, TurnInput, TurnStatus } from "../types.js";
 import type { AgentDefinition } from "@runko/core";
 
 import type { HandoverContext } from "./handover.js";
 import type { ApprovalPendingEvent, HumanBridge, QuestionPendingEvent } from "./human.js";
 import type { TurnRegistry } from "./registry.js";
 import type { SessionFactory } from "./session-factory.js";
+import type { SubagentBridge, SubagentDispatcher } from "./subagent-bridge.js";
 
 /**
  * 宿主的观测/通知挂钩。**全部可选、全部只报告不影响这一轮**：抛错就地吞掉记一行。
@@ -118,4 +119,14 @@ export interface RuntimeContext {
   toolTimeoutMs: number | undefined;
   /** [交权](../../../../docs/terms.md)的配置与这次下线的状态。 */
   handover: HandoverContext;
+  /** 完整档子代理内存态协调器（同节点 `parentFs`、等待器、收尾唤醒）。 */
+  subagents: SubagentBridge;
+  /** 子代理派发器（默认同节点亲和直调）。 */
+  subagentDispatcher: SubagentDispatcher;
+  /** 挂起内存窗口（毫秒）；`0` 表示等待即挂起。 */
+  memoryWindowMs: number;
+  /** 供子代理工具 `message-agent` 向子会话投递续聊消息（避免模块循环依赖）。 */
+  enqueueChild: (conversationId: string, input: TurnInput) => Promise<EnqueueResult>;
+  /** 供 `message-agent` 结清上报问题后唤醒子会话恢复执行（避免模块循环依赖）。 */
+  advanceChild: (conversationId: string) => Promise<void>;
 }

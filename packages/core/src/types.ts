@@ -329,11 +329,22 @@ export interface Tool {
   approval?: ApprovalPolicy;
   /**
    * 声明该工具无副作用（纯读：不写工作区、不产生 file-change/plan-update 等
-   * 派生数据）。同一 step 的一批 tool call **全部** readOnly 时，loop 并行
-   * 结算（loop.ts `runOneStep`——模型同批调用本就是一组独立操作，parallel
-   * tool use 契约允许并行）；缺省视为有副作用，整批退回串行。
+   * 派生数据）。同一 step 的一批 tool call 全部满足 `readOnly` 或 `concurrentSafe`
+   * 时，loop 并行结算（loop.ts `runOneStep`——模型同批调用本就是一组独立操作，
+   * parallel tool use 契约允许并行）；缺省视为有副作用，整批退回串行。
    */
   readOnly?: boolean;
+  /**
+   * 声明该工具可与同一步其他 `readOnly` 或 `concurrentSafe` 工具安全并行结算
+   * （例如自带隔离上下文与存储的 `spawn-agent`）。即便工具本身可能产生隔离写入
+   * 或派生数据，也不必误标为 `readOnly: true`；loop 会按调用隔离收集派生数据。
+   */
+  concurrentSafe?: boolean;
+  /**
+   * 声明该工具自行管理超时或挂起预算（例如 `spawn-agent` / `wait-agent`），
+   * 豁免 `SessionOptions.toolTimeoutMs` 的通用执行时长上限，避免被默认超时误杀。
+   */
+  managedTimeout?: boolean;
   /**
    * 这个工具在 `execute` 里**等一个人**（典型是 `ask-user`），等多久由它自己（或宿主的人在回路桥）说了算。
    *

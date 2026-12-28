@@ -10,10 +10,54 @@ import { sql } from "kysely";
 import type { Flavor } from "./flavor.js";
 import { traitsOf } from "./flavor.js";
 import type { RunkoDatabase } from "./schema.js";
-import { DECISIONS_TABLE, HANDOVER_TABLE, LEASES_TABLE, LEDGER_TABLE, NODES_TABLE, QUEUE_TABLE, TAILS_TABLE } from "./schema.js";
+import {
+  DECISIONS_TABLE,
+  HANDOVER_TABLE,
+  LEASES_TABLE,
+  LEDGER_TABLE,
+  NODES_TABLE,
+  QUEUE_TABLE,
+  SUBAGENT_LINKS_TABLE,
+  TAILS_TABLE,
+} from "./schema.js";
 
 export interface MigrateOptions {
   flavor: Flavor;
+}
+
+function isMysqlDuplicateKeyNameError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) {
+    return false;
+  }
+  const code = "code" in error ? error.code : undefined;
+  const errno = "errno" in error ? error.errno : undefined;
+  return code === "ER_DUP_KEYNAME" || errno === 1061;
+}
+
+/**
+ * 幂等建索引。
+ *
+ * MySQL 不支持 `CREATE INDEX IF NOT EXISTS`，直接建并在命中 `ER_DUP_KEYNAME` /
+ * errno `1061` 时跳过；SQLite 与 Postgres 走 `ifNotExists()`。
+ */
+async function ensureIndex(
+  db: Kysely<RunkoDatabase>,
+  flavor: Flavor,
+  indexName: string,
+  table: keyof RunkoDatabase,
+  columns: readonly string[],
+): Promise<void> {
+  if (flavor !== "mysql") {
+    await db.schema.createIndex(indexName).ifNotExists().on(table).columns([...columns]).execute();
+    return;
+  }
+  try {
+    await db.schema.createIndex(indexName).on(table).columns([...columns]).execute();
+  } catch (error: unknown) {
+    if (!isMysqlDuplicateKeyNameError(error)) {
+      throw error;
+    }
+  }
 }
 
 export async function migrate(db: Kysely<RunkoDatabase>, opts: MigrateOptions): Promise<void> {
@@ -126,7 +170,39 @@ export async function migrate(db: Kysely<RunkoDatabase>, opts: MigrateOptions): 
     .addPrimaryKeyConstraint("agent_tool_tails_pk", ["conversation_id", "tool_call_id"])
     .execute();
 
-  // ⚠️ **`migrate()` 只做首建，不做 schema 演进。** 七张表全是 `CREATE TABLE IF NOT
+  // [子代理](../../../docs/terms.md)父子会话关联表（遵守只建新表、不改旧表）。
+  await db.schema
+    .createTable(SUBAGENT_LINKS_TABLE)
+    .ifNotExists()
+    .addColumn("child_conversation_id", key, (c) => c.notNull())
+    .addColumn("parent_conversation_id", key, (c) => c.notNull())
+    .addColumn("root_conversation_id", key, (c) => c.notNull())
+    .addColumn("parent_call_id", key, (c) => c.notNull())
+    .addColumn("agent_name", "varchar(255)", (c) => c.notNull())
+    .addColumn("depth", t.intColumnType, (c) => c.notNull())
+    .addColumn("status", "varchar(32)", (c) => c.notNull())
+    .addColumn("escalation", t.jsonColumnType)
+    .addColumn("usage", t.jsonColumnType)
+    .addColumn("summary", "text")
+    .addColumn("created_at", t.intColumnType, (c) => c.notNull())
+    .addColumn("settled_at", t.intColumnType)
+    .addPrimaryKeyConstraint("agent_subagent_links_pk", ["child_conversation_id"])
+    .execute();
+
+  await ensureIndex(db, opts.flavor, "agent_subagent_links_parent_call_idx", SUBAGENT_LINKS_TABLE, [
+    "parent_conversation_id",
+    "parent_call_id",
+  ]);
+  await ensureIndex(db, opts.flavor, "agent_subagent_links_parent_created_idx", SUBAGENT_LINKS_TABLE, [
+    "parent_conversation_id",
+    "created_at",
+  ]);
+  await ensureIndex(db, opts.flavor, "agent_subagent_links_root_status_idx", SUBAGENT_LINKS_TABLE, [
+    "root_conversation_id",
+    "status",
+  ]);
+
+  // ⚠️ **`migrate()` 只做首建，不做 schema 演进。** 八张表全是 `CREATE TABLE IF NOT
   // EXISTS`：表已经存在时它是彻底的 no-op，**不会**改列、加列或改排序规则。所以后续版本
   // 若动了 schema（哪怕只是给某列换排序规则），老库必须由宿主自己出一次迁移——本包不
   // 带版本表、不记 migration 历史。README 与 `schema.sql` 里写的是同一句承诺。

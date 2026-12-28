@@ -13,6 +13,7 @@ import type { CompactionRehydrateConfig, RehydrateSurface } from "./types.js";
 const DEFAULT_MAX_RECENT_FILES = 5;
 const DEFAULT_MAX_REHYDRATE_FILE_TOKENS = 16_000;
 const MAX_SINGLE_FILE_TOKENS = 4_000;
+const MAX_REHYDRATED_SUBAGENTS = 20;
 
 const FILE_TOUCH_TOOLS = new Set(["read-file", "edit-file", "write-file"]);
 const BINARY_MIME_TYPES = new Set([
@@ -265,6 +266,21 @@ export async function buildRehydrationBlock(input: BuildRehydrationInput): Promi
         }
         sections.push(blocks.join("\n\n"));
       }
+    }
+  }
+
+  if (input.surface?.listActiveSubagents !== undefined && input.signal?.aborted !== true) {
+    try {
+      const subagents = await input.surface.listActiveSubagents();
+      const capped = subagents.slice(0, MAX_REHYDRATED_SUBAGENTS);
+      if (capped.length > 0) {
+        const lines = capped.map((item) => `- ${item.agentId} (${item.agentName}): ${item.status}`);
+        sections.push(
+          `[Active subagents]\n${lines.join("\n")}\nUse wait-agent to wait for running subagents or message-agent to follow up with an existing agentId.`,
+        );
+      }
+    } catch {
+      // 子代理清单读取失败不阻塞压缩检查点提交。
     }
   }
 

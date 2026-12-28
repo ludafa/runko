@@ -7,8 +7,12 @@
   "durable_objects": {
     "bindings": [
       { "name": "BARE", "class_name": "BareObject" },
-      { "name": "AGENT", "class_name": "AgentObject" }
+      { "name": "AGENT", "class_name": "AgentObject" },
+      { "name": "SUBAGENT", "class_name": "SubagentObject" }
     ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BareObject", "AgentObject"] }]
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["BareObject", "AgentObject"] },
+    { "tag": "v2", "new_sqlite_classes": ["SubagentObject"] }
+  ]
 }

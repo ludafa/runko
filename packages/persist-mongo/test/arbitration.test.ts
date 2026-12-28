@@ -21,7 +21,7 @@
  * 于是随机失败（库越快撞上的概率越大）。冻住它的时钟之后，它爱跳多少拍都写不出一个
  * 「新鲜」的心跳时刻。
  */
-import type { ToolTailStore } from "@runko/agent";
+import type { SubagentLinkStore, ToolTailStore } from "@runko/agent";
 import type {
   ArbitrationConformanceSetup,
   ConformanceCase,
@@ -29,6 +29,7 @@ import type {
   MultiNodeConformanceSetup,
   NodeRegistryConformanceSetup,
   RestartConformanceSetup,
+  SubagentLinkConformanceSetup,
   TakeoverConformanceSetup,
   ToolTailConformanceSetup,
 } from "@runko/conformance";
@@ -40,6 +41,7 @@ import {
   arbitrationTakeoverReportCases,
   handoverCases,
   nodeRegistryCases,
+  subagentLinkCases,
   toolTailCases,
 } from "@runko/conformance";
 import type { Db } from "mongodb";
@@ -55,6 +57,7 @@ import {
   mongoPersistence,
   NODES_COLLECTION,
   QUEUE_COLLECTION,
+  SUBAGENT_LINKS_COLLECTION,
   TAILS_COLLECTION,
 } from "../src/index.js";
 import type { FaultyDb } from "./helpers/faulty-db.js";
@@ -236,6 +239,25 @@ if (MONGO_URL === undefined) {
     const { db } = await sharedDb();
     await db.collection(TAILS_COLLECTION).deleteMany({});
     return { tails: tailsOf(db) };
+  });
+
+  // -------------------------------------------------------------------------
+  // 子代理关联
+  // -------------------------------------------------------------------------
+
+  /** `Persistence.subagents` 是可选字段，`mongoPersistence` 实际总是带它——没带就是实现坏了。 */
+  function subagentsOf(db: Db): SubagentLinkStore {
+    const subagents = mongoPersistence(db).subagents;
+    if (subagents === undefined) {
+      throw new Error("mongoPersistence 应该总是带 subagents");
+    }
+    return subagents;
+  }
+
+  runCases<SubagentLinkConformanceSetup>("lease · mongo (真库) · 子代理关联", subagentLinkCases, async () => {
+    const { db } = await sharedDb();
+    await db.collection(SUBAGENT_LINKS_COLLECTION).deleteMany({});
+    return { subagents: subagentsOf(db) };
   });
 
   // -------------------------------------------------------------------------

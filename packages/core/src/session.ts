@@ -68,17 +68,24 @@ import { deriveActiveMessages, normalizeModelMessages } from "./compaction/proje
 import { executeCompaction } from "./compaction/summarize.js";
 import { computeTriggerTokens, estimateMessagesTokens, estimateSystemAndToolsTokens } from "./compaction/tokens.js";
 import { createCompactionLoopState } from "./compaction/types.js";
-import type { CompactionEvent, CompactionResult, CompactOptions } from "./compaction/types.js";
+import type { CompactionEvent, CompactionResult, CompactOptions, RehydratedSubagent } from "./compaction/types.js";
 import { runTurn } from "./loop.js";
 import type { HandedOverCall, RunTurnOptions, SessionTelemetry } from "./loop.js";
-import { createDerivedDataCollector } from "./runtime.js";
+import { createDerivedDataCollector, emitSubagentProgress, emitSubagentRef } from "./runtime.js";
 import type { DerivedDataCollector } from "./runtime.js";
 import type { Skill } from "./skill.js";
 import { buildAvailableSkillsBlock, createGetSkill, mountSkillFiles } from "./skills/registry.js";
 import { sessionStateSchema, validateSessionMessages } from "./state.js";
 import type { RunkoChunk, RunkoMessageMetadata, RunkoUIMessage, SessionState } from "./state.js";
 import { generateStructuredOutput } from "./structured.js";
-import { assertNoPendingCalls, resolveResumeTarget, RunkoResumeError } from "./suspend.js";
+import {
+  buildAvailableSubagentsBlock,
+  createSyncSpawnAgentTool,
+  DEFAULT_SUBAGENT_MAX_CONCURRENT,
+  DEFAULT_SUBAGENT_MAX_DEPTH,
+} from "./subagent.js";
+import type { ChildSessionFactory } from "./subagent.js";
+import { assertNoPendingCalls, pendingCallIds, resolveResumeTarget, RunkoResumeError } from "./suspend.js";
 import type { CallOutcome, Settlement } from "./suspend.js";
 import { createBashTool } from "./tools/builtin/bash.js";
 import { createLoadSkillTool } from "./tools/builtin/load-skill.js";
@@ -235,6 +242,16 @@ export interface SessionOptions {
   toolTimeoutMs?: number;
   /** 压缩生命周期事件回调（可选，对齐 docs/architecture/tech/observability.md）。 */
   onCompactionEvent?: (event: CompactionEvent) => void;
+  /** 轻档子会话装配工厂（供 `@runko/sdk` 或宿主注入默认文件工具与 `OverlayFS`）。 */
+  createChildSession?: ChildSessionFactory;
+  /** 当前会话的子代理嵌套深度，根会话默认为 `0`。 */
+  subagentDepth?: number;
+  /** 关闭 core 条件内置的轻档同步版 `spawn-agent`（供 `@runko/agent` 完整档接管五件套）。 */
+  disableBuiltInSubagentTool?: boolean;
+  /** 会话树根会话 ID，缺省为当前会话 ID。 */
+  rootConversationId?: string;
+  /** 压缩水合回调：仅在触发上下文压缩时返回活跃及近期可续聊子代理，不进入每步 system prompt。 */
+  listActiveSubagents?: () => Promise<readonly RehydratedSubagent[]> | readonly RehydratedSubagent[];
 }
 
 /**
@@ -337,14 +354,23 @@ function createUnconfiguredFS(): RunkoFS {
  * 段（docs/logic/engine/tech/core-sdk.md §4.6 第 1 点）。拼装顺序是"人写的 instructions 在前、skills 元
  * 数据在后"——后者是运行时派生的补充信息，不是 instructions 本文的一部分。
  */
-function buildSystemPrompt(agent: AgentDefinition, opts: SessionOptions): string | undefined {
+function buildSystemPrompt(agent: AgentDefinition, opts: SessionOptions, subagentsEnabled: boolean): string | undefined {
   const base = agent.instructions;
   const append = opts.instructions?.append;
-  const instructions = base === undefined ? append : append === undefined ? base : `${base}\n\n${append}`;
+  let prompt = base === undefined ? append : append === undefined ? base : `${base}\n\n${append}`;
 
   const skillsBlock = buildAvailableSkillsBlock(agent.skills ?? []);
-  if (skillsBlock === undefined) {return instructions;}
-  return instructions === undefined ? skillsBlock : `${instructions}\n\n${skillsBlock}`;
+  if (skillsBlock !== undefined) {
+    prompt = prompt === undefined ? skillsBlock : `${prompt}\n\n${skillsBlock}`;
+  }
+
+  if (subagentsEnabled) {
+    const subagentsBlock = buildAvailableSubagentsBlock(agent.subagents ?? []);
+    if (subagentsBlock !== undefined) {
+      prompt = prompt === undefined ? subagentsBlock : `${prompt}\n\n${subagentsBlock}`;
+    }
+  }
+  return prompt;
 }
 
 /**
@@ -391,7 +417,13 @@ function isLoadSkillEnabled(skills: Skill[] | undefined): boolean {
  * `bash` 条件内置，文件工具八件套归宿主装配）。宿主同名工具覆盖内置实现
  * （docs/logic/engine/tech/builtin-tools.md §3），因此展开顺序是内置在前、`agent.tools` 在后。
  */
-function assembleTools(agent: AgentDefinition, planStore: PlanStore, derivedData: DerivedDataCollector, exec: RunkoExec | undefined): Record<string, Tool> {
+function assembleTools(
+  agent: AgentDefinition,
+  planStore: PlanStore,
+  derivedData: DerivedDataCollector,
+  exec: RunkoExec | undefined,
+  spawnAgentTool: Tool | undefined,
+): Record<string, Tool> {
   const builtins: Record<string, Tool> = {};
   if (isUpdatePlanEnabled(agent.builtinTools)) {
     builtins["update-plan"] = createUpdatePlanTool({
@@ -404,6 +436,9 @@ function assembleTools(agent: AgentDefinition, planStore: PlanStore, derivedData
   }
   if (exec !== undefined) {
     builtins.bash = createBashTool({ exec });
+  }
+  if (spawnAgentTool !== undefined) {
+    builtins["spawn-agent"] = spawnAgentTool;
   }
   return { ...builtins, ...(agent.tools ?? {}) };
 }
@@ -541,7 +576,16 @@ export function createSession(agent: AgentDefinition, opts: SessionOptions = {})
     if (!hasRestoreCapability(fs)) {throw new Error(FS_RESTORE_NOT_SUPPORTED_MESSAGE);}
     fs.restore(resumedState.fsSnapshot);
   }
-  const system = buildSystemPrompt(agent, opts);
+  const subagentDepth = opts.subagentDepth ?? 0;
+  const maxSubagentDepth = agent.subagentLimits?.maxDepth ?? DEFAULT_SUBAGENT_MAX_DEPTH;
+  const maxSubagentConcurrent = agent.subagentLimits?.maxConcurrent ?? DEFAULT_SUBAGENT_MAX_CONCURRENT;
+  const rootConversationId = opts.rootConversationId ?? id;
+  const subagentsEnabled =
+    (agent.subagents?.length ?? 0) > 0 &&
+    opts.disableBuiltInSubagentTool !== true &&
+    subagentDepth < maxSubagentDepth;
+
+  const system = buildSystemPrompt(agent, opts, subagentsEnabled);
   const model: LanguageModel = agent.model;
   const maxTurnsPerRun = agent.maxTurnsPerRun ?? 100;
   const maxContextTokens = agent.maxContextTokens;
@@ -572,7 +616,25 @@ export function createSession(agent: AgentDefinition, opts: SessionOptions = {})
   const onceMemory = createOnceApprovalMemory();
   const derivedData = opts.derivedData ?? createDerivedDataCollector();
   const planStore = createPlanStore();
-  const tools = assembleTools(agent, planStore, derivedData, exec);
+  const spawnAgentTool = subagentsEnabled
+    ? createSyncSpawnAgentTool({
+        parentAgent: agent,
+        subagents: agent.subagents ?? [],
+        depth: subagentDepth,
+        maxDepth: maxSubagentDepth,
+        maxConcurrent: maxSubagentConcurrent,
+        rootConversationId,
+        ...(opts.createChildSession === undefined ? {} : { createChildSession: opts.createChildSession }),
+        getParentMessages: () => {
+          const last = messages[messages.length - 1];
+          const completed = last !== undefined && pendingCallIds([last]).length > 0 ? messages.slice(0, -1) : messages;
+          return deriveActiveMessages(completed).map((msg) => ({ ...msg, parts: [...msg.parts] }));
+        },
+        onProgress: (data) => emitSubagentProgress(derivedData, data),
+        onRef: (data) => emitSubagentRef(derivedData, data),
+      })
+    : undefined;
+  const tools = assembleTools(agent, planStore, derivedData, exec, spawnAgentTool);
   const getSkill = createGetSkill(agent.skills ?? []);
   const compactionState = createCompactionLoopState();
   /**
@@ -686,6 +748,7 @@ export function createSession(agent: AgentDefinition, opts: SessionOptions = {})
         planStore,
         readState,
         ...(opts.onCompactionEvent !== undefined ? { onCompactionEvent: opts.onCompactionEvent } : {}),
+        ...(opts.listActiveSubagents !== undefined ? { listActiveSubagents: opts.listActiveSubagents } : {}),
         ...(resumeAlso !== undefined && resumeAlso.length > 0 ? { resumeAlso } : {}),
         ...(turnOpts.handover !== undefined ? { handover: turnOpts.handover } : {}),
         ...(opts.toolTimeoutMs !== undefined ? { toolTimeoutMs: opts.toolTimeoutMs } : {}),
@@ -854,7 +917,11 @@ export function createSession(agent: AgentDefinition, opts: SessionOptions = {})
         ...(thresholds !== undefined ? { effectiveWindow: thresholds.effectiveWindow } : {}),
         ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
         planStore,
-        surface: { fs, readState },
+        surface: {
+          fs,
+          readState,
+          ...(opts.listActiveSubagents !== undefined ? { listActiveSubagents: opts.listActiveSubagents } : {}),
+        },
         ...(compactOpts.signal !== undefined ? { signal: compactOpts.signal } : {}),
         tokensBefore,
         overheadTokens,

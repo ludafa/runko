@@ -1,10 +1,10 @@
--- runko 持久化的参考 DDL —— 七张表，三个方言各一份。
+-- runko 持久化的参考 DDL —— 八张表，三个方言各一份。
 --
 -- 两条路都留（见 docs/host/contract/tech/persistence.md §7）：
 --   ① 直接调包导出的 `migrate(db, { flavor })`，它跑的就是下面这些；
 --   ② 想并进自己的迁移体系（drizzle / prisma / flyway / 手写），照抄本文件。
 --
--- ⚠️ **`migrate()` 只做首建，不做 schema 演进**：七张表都是 `IF NOT EXISTS`，表已经
+-- ⚠️ **`migrate()` 只做首建，不做 schema 演进**：八张表都是 `IF NOT EXISTS`，表已经
 -- 存在时它是彻底的 no-op，不会改列、加列或改排序规则。后续版本若动了 schema，老库
 -- 必须由宿主自己出一次迁移——本包不带版本表、不记 migration 历史。
 --
@@ -92,6 +92,29 @@ CREATE TABLE IF NOT EXISTS agent_tool_tails (
   CONSTRAINT agent_tool_tails_pk PRIMARY KEY (conversation_id, tool_call_id)
 );
 
+CREATE TABLE IF NOT EXISTS agent_subagent_links (
+  child_conversation_id  varchar(255) NOT NULL,
+  parent_conversation_id varchar(255) NOT NULL,
+  root_conversation_id   varchar(255) NOT NULL,
+  parent_call_id         varchar(255) NOT NULL,
+  agent_name             varchar(255) NOT NULL,
+  depth                  integer      NOT NULL,
+  status                 varchar(32)  NOT NULL,
+  escalation             text,
+  usage                  text,
+  summary                text,
+  created_at             integer      NOT NULL,
+  settled_at             integer,
+  CONSTRAINT agent_subagent_links_pk PRIMARY KEY (child_conversation_id)
+);
+
+CREATE INDEX IF NOT EXISTS agent_subagent_links_parent_call_idx
+  ON agent_subagent_links (parent_conversation_id, parent_call_id);
+CREATE INDEX IF NOT EXISTS agent_subagent_links_parent_created_idx
+  ON agent_subagent_links (parent_conversation_id, created_at);
+CREATE INDEX IF NOT EXISTS agent_subagent_links_root_status_idx
+  ON agent_subagent_links (root_conversation_id, status);
+
 -- ===========================================================================
 -- PostgreSQL
 -- ===========================================================================
@@ -168,6 +191,29 @@ CREATE TABLE IF NOT EXISTS agent_tool_tails (
   stop_requested  bigint       NOT NULL DEFAULT 0,
   CONSTRAINT agent_tool_tails_pk PRIMARY KEY (conversation_id, tool_call_id)
 );
+
+CREATE TABLE IF NOT EXISTS agent_subagent_links (
+  child_conversation_id  varchar(255) NOT NULL,
+  parent_conversation_id varchar(255) NOT NULL,
+  root_conversation_id   varchar(255) NOT NULL,
+  parent_call_id         varchar(255) NOT NULL,
+  agent_name             varchar(255) NOT NULL,
+  depth                  bigint       NOT NULL,
+  status                 varchar(32)  NOT NULL,
+  escalation             jsonb,
+  usage                  jsonb,
+  summary                text,
+  created_at             bigint       NOT NULL,
+  settled_at             bigint,
+  CONSTRAINT agent_subagent_links_pk PRIMARY KEY (child_conversation_id)
+);
+
+CREATE INDEX IF NOT EXISTS agent_subagent_links_parent_call_idx
+  ON agent_subagent_links (parent_conversation_id, parent_call_id);
+CREATE INDEX IF NOT EXISTS agent_subagent_links_parent_created_idx
+  ON agent_subagent_links (parent_conversation_id, created_at);
+CREATE INDEX IF NOT EXISTS agent_subagent_links_root_status_idx
+  ON agent_subagent_links (root_conversation_id, status);
 
 -- ===========================================================================
 -- MySQL
@@ -249,3 +295,27 @@ CREATE TABLE IF NOT EXISTS agent_tool_tails (
   stop_requested  bigint       NOT NULL DEFAULT 0,
   CONSTRAINT agent_tool_tails_pk PRIMARY KEY (conversation_id, tool_call_id)
 );
+
+CREATE TABLE IF NOT EXISTS agent_subagent_links (
+  child_conversation_id  varchar(255) COLLATE utf8mb4_bin NOT NULL,
+  parent_conversation_id varchar(255) COLLATE utf8mb4_bin NOT NULL,
+  root_conversation_id   varchar(255) COLLATE utf8mb4_bin NOT NULL,
+  parent_call_id         varchar(255) COLLATE utf8mb4_bin NOT NULL,
+  agent_name             varchar(255) NOT NULL,
+  depth                  bigint       NOT NULL,
+  status                 varchar(32)  NOT NULL,
+  escalation             json,
+  usage                  json,
+  summary                text,
+  created_at             bigint       NOT NULL,
+  settled_at             bigint,
+  CONSTRAINT agent_subagent_links_pk PRIMARY KEY (child_conversation_id)
+);
+
+-- MySQL 不支持 CREATE INDEX IF NOT EXISTS，重复执行会报 ER_DUP_KEYNAME（1061）。
+CREATE INDEX agent_subagent_links_parent_call_idx
+  ON agent_subagent_links (parent_conversation_id, parent_call_id);
+CREATE INDEX agent_subagent_links_parent_created_idx
+  ON agent_subagent_links (parent_conversation_id, created_at);
+CREATE INDEX agent_subagent_links_root_status_idx
+  ON agent_subagent_links (root_conversation_id, status);

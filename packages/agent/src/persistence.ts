@@ -13,7 +13,7 @@
  * （所以 `append` 吃一个现成的 `seq`），**写入可能被拒绝而且这是正常路径**
  * （所以 `append` 返回 `WriteResult` 而不是抛错，理由见 `WriteResult`）。
  */
-import type { JsonValue, RunkoUIMessage } from "@runko/core";
+import type { JsonValue, RunkoUIMessage, Usage } from "@runko/core";
 
 import type { QueuedInput, TurnInput } from "./types.js";
 
@@ -163,7 +163,74 @@ export interface ToolTailStore {
   requestStop(conversationId: string, toolCallId: string): Promise<boolean>;
 }
 
-/** 三个必选的 Store 加一个可选的 `tails`，合起来就是「持久化」这一样宿主能力。 */
+/** [子代理](../../../docs/terms.md)子会话的生命周期状态。 */
+export type SubagentStatus =
+  | "running"
+  | "awaiting-human"
+  | "awaiting-parent"
+  | "completed"
+  | "failed"
+  | "aborted";
+
+/** `escalate` 模式下子会话上报给父会话代答的问题。 */
+export interface SubagentEscalation {
+  /** 子会话内悬空的 `ask-user` callId，供父代答后原位结清。 */
+  childCallId: string;
+  question: string;
+  options?: string[];
+  requestedAt: number;
+}
+
+/** 父会话与子会话之间的关联记录。 */
+export interface SubagentLink {
+  childConversationId: string;
+  parentConversationId: string;
+  rootConversationId: string;
+  parentCallId: string;
+  agentName: string;
+  depth: number;
+  status: SubagentStatus;
+  escalation?: SubagentEscalation;
+  usage?: Usage;
+  summary?: string;
+  createdAt: number;
+  settledAt?: number;
+}
+
+/**
+ * `updateStatus` 的局部更新载荷。
+ *
+ * `"escalation" in patch && patch.escalation === undefined` 时清空已有 `escalation`；
+ * 未出现该键则保持原值不变。其他缺省或 `undefined` 字段保持不变。
+ */
+export type SubagentLinkPatch = Partial<
+  Pick<SubagentLink, "status" | "escalation" | "usage" | "summary" | "settledAt">
+>;
+
+export interface SubagentLinkStore {
+  /** 登记一条关联。同 `childConversationId` 重复调用幂等，不报错也不覆盖已有行。 */
+  create(link: SubagentLink): Promise<void>;
+  get(childConversationId: string): Promise<SubagentLink | undefined>;
+  /** 按 `createdAt` 升序返回同一次父工具调用派生的子会话关联。 */
+  getByParentCall(parentConversationId: string, parentCallId: string): Promise<SubagentLink[]>;
+  /** 批量按子会话 ID 读取；空数组直接返回 `[]`。 */
+  getMany(childConversationIds: string[]): Promise<SubagentLink[]>;
+  /** 按 `createdAt` 升序返回父会话派生的全部子会话关联。 */
+  listByParent(parentConversationId: string): Promise<SubagentLink[]>;
+  /** 返回父会话下状态为 `running | awaiting-human | awaiting-parent` 的活跃关联（按 `createdAt` 升序）。 */
+  listActiveByParent(parentConversationId: string): Promise<SubagentLink[]>;
+  /** 统计整棵会话树（按 `rootConversationId`）内活跃子会话数。 */
+  countActiveByRoot(rootConversationId: string): Promise<number>;
+  /**
+   * 局部更新关联字段。找不到行返回 `false`。
+   *
+   * `"escalation" in patch && patch.escalation === undefined` 时清空已有 `escalation`。
+   */
+  updateStatus(childConversationId: string, patch: SubagentLinkPatch): Promise<boolean>;
+  deleteByParent(parentConversationId: string): Promise<void>;
+}
+
+/** 三个必选的 Store 加两个可选扩展（`tails`、`subagents`），合起来就是「持久化」这一样宿主能力。 */
 export interface Persistence {
   ledger: LedgerStore;
   decisions: DecisionStore;
@@ -173,4 +240,9 @@ export interface Persistence {
    * 所有在干活的轮一律[中止](../../../docs/terms.md)；在等人的轮照常挂起。
    */
   tails?: ToolTailStore;
+  /**
+   * [子代理](../../../docs/terms.md)父子会话关联记录。**可选**：没有它时，
+   * 运行时不会启用完整档子会话，旧适配器完全兼容。
+   */
+  subagents?: SubagentLinkStore;
 }

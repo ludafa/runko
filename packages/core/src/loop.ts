@@ -61,12 +61,14 @@ import type {
   RunkoMessageMetadata,
   RunkoUIMessage,
   PlanUpdateData,
+  SubagentProgressData,
+  SubagentRefData,
   ToolTimingData,
 } from "./state.js";
 import { jsonValueSchema } from "./types.js";
 import type { ApprovalPolicy, ApprovalReviewer, JsonValue, RunkoFS, SkillHandle, Tool, ToolReturn } from "./types.js";
 import { convertTools } from "./model/convert.js";
-import { executeToolCall, resolveToolCallApproval } from "./runtime.js";
+import { createDerivedDataCollector, executeToolCall, hasScopedDerivedData, resolveToolCallApproval } from "./runtime.js";
 import type { DerivedDataCollector, ToolCallDerivedData, ToolCallResult } from "./runtime.js";
 import { DEFAULT_DENY_MESSAGE, noArbiterDenyReason } from "./approval.js";
 import type { OnceApprovalMemory } from "./approval.js";
@@ -75,7 +77,7 @@ import { deriveActiveMessages, normalizeModelMessages } from "./compaction/proje
 import { executeCompaction, isContextOverflowError } from "./compaction/summarize.js";
 import { computeTriggerTokens, createWatermarkTracker, estimateSystemAndToolsTokens } from "./compaction/tokens.js";
 import { createCompactionLoopState } from "./compaction/types.js";
-import type { CompactionConfig, CompactionEvent, CompactionLoopState } from "./compaction/types.js";
+import type { CompactionConfig, CompactionEvent, CompactionLoopState, RehydratedSubagent } from "./compaction/types.js";
 import type { SessionReadState, TurnResult } from "./session.js";
 import { pendingCallIds, resolveResumeTarget } from "./suspend.js";
 import type { CallOutcome, ResumeTarget, Settlement } from "./suspend.js";
@@ -118,6 +120,16 @@ function mergeUsage(acc: Usage, next: LanguageModelUsage): Usage {
     outputTokens: sumOptional(acc.outputTokens, next.outputTokens),
     totalTokens: sumOptional(acc.totalTokens, next.totalTokens),
     cachedInputTokens: sumOptional(acc.cachedInputTokens, next.inputTokenDetails?.cacheReadTokens),
+  };
+}
+
+function mergeSubagentUsage(acc: Usage | undefined, next: Usage): Usage {
+  if (acc === undefined) {return { ...next };}
+  return {
+    inputTokens: sumOptional(acc.inputTokens, next.inputTokens),
+    outputTokens: sumOptional(acc.outputTokens, next.outputTokens),
+    totalTokens: sumOptional(acc.totalTokens, next.totalTokens),
+    cachedInputTokens: sumOptional(acc.cachedInputTokens, next.cachedInputTokens),
   };
 }
 
@@ -241,6 +253,8 @@ function finalizeTurn(opts: {
   handedOver?: { callIds: string[] };
   /** 本轮最后一步单次模型调用的真实 inputTokens（不累加多步）。 */
   lastStepInputTokens?: number;
+  /** 本轮派生子代理累计消耗的 token 用量；不计入 `lastStepInputTokens`。 */
+  subagentUsage?: Usage;
 }): RunkoChunk {
   const durationMs = Date.now() - opts.turnStartedAt;
   const toolDurationMs = toolExecutionWallMs(opts.messages.slice(opts.turnMessagesStart), opts.turnStartedAt);
@@ -251,6 +265,7 @@ function finalizeTurn(opts: {
     ...(opts.suspended === undefined ? {} : { suspended: opts.suspended }),
     ...(opts.handedOver === undefined ? {} : { handedOver: opts.handedOver }),
     ...(opts.lastStepInputTokens === undefined ? {} : { lastStepInputTokens: opts.lastStepInputTokens }),
+    ...(opts.subagentUsage === undefined ? {} : { subagentUsage: opts.subagentUsage }),
   };
   const target = opts.lastAssistantMessage ?? appendPlaceholderAssistantMessage(opts.messages);
   target.metadata = target.metadata === undefined ? metadata : { ...withoutSuspended(target.metadata), ...metadata };
@@ -399,6 +414,23 @@ function upsertPlanUpdatePart(message: RunkoUIMessage, data: PlanUpdateData): Da
   return part;
 }
 
+function upsertSubagentRefPart(
+  message: RunkoUIMessage,
+  data: SubagentRefData,
+): DataUIPart<{ "subagent-ref": SubagentRefData }> {
+  const part: DataUIPart<{ "subagent-ref": SubagentRefData }> = {
+    type: "data-subagent-ref",
+    id: data.childConversationId,
+    data,
+  };
+  const index = message.parts.findIndex(
+    (p) => p.type === "data-subagent-ref" && "id" in p && p.id === data.childConversationId,
+  );
+  if (index === -1) {message.parts.push(part);}
+  else {message.parts[index] = part;}
+  return part;
+}
+
 // ---- data-tool-timing（持久部件，工具起止时间戳；docs/logic/orchestration/tech/single-ledger.md §2.2b 之后
 // 补充，state.ts 的 `toolTimingDataSchema` 头注释有完整语义）：id = toolCallId，
 // 同 id 覆盖，物化方式照 `upsertPlanUpdatePart` 先例，唯一差别是每个工具调用
@@ -460,12 +492,13 @@ function completeToolTiming(message: RunkoUIMessage, toolCallId: string): RunkoC
 /**
  * 并行驱动多个结算 generator，把它们的 chunk 按"谁先产出谁先出流"合并成单
  * 通道（外层 `runOneStep` 仍是一个顺序 generator，没法直接 `yield*` 多路）。
- * 仅用于全只读批（见 `runOneStep` 的 settle 分支）：
+ * 用于全部满足 `Tool.readOnly` 或 `Tool.concurrentSafe` 的并发批：
  *
  * - 无界缓冲是刻意的——单个工具结算产出的 chunk 数量很小（状态迁移 + timing
- *   + 至多几条派生数据），不值得为背压引入复杂度。
- * - 共享的 `derivedData` 收集器在并行下理论上会串味（取出时交错），但只读
- *   工具按 `Tool.readOnly` 契约不产生任何派生数据，此路径下收集器恒空。
+ *   + 实时进度 + 至多几条派生数据），不值得为背压引入复杂度。
+ * - `createDerivedDataCollector()` 通过 `AsyncLocalStorage` 按调用隔离存储桶，
+ *   并发下各分支的派生数据与子代理事件不会串台；未支持作用域隔离的自定义收集器
+ *   在并发批里会被替换为每次调用独立的收集器实例。
  * - 任一分支抛错（settleToolCall 把工具错误都收敛为 output-error chunk，真
  *   抛出意味着 bug）：先把已产出的 chunk 放完、等全部分支停机，再重抛第一
  *   个错误——与串行路径"错误冒泡中断 turn"同语义，不留未观察的 rejection。
@@ -577,27 +610,6 @@ function handedOverNow(handover: AbortSignal | undefined): boolean {
   return handover?.aborted === true;
 }
 
-/**
- * `execution` 结束之前交权信号就到了吗。到了就不再等它（见 `HandedOverCall`）。
- * 这一轮已经被中止（用户按了停止）的不算：按停止收尾，别交给接手的一方再跑一遍。
- */
-async function settlesAfterHandover(execution: Promise<ToolCallResult>, handover: AbortSignal, stop: AbortSignal): Promise<boolean> {
-  if (stop.aborted) {return false;}
-  if (handover.aborted) {return true;}
-  let onAbort: () => void = () => undefined;
-  const handedOver = new Promise<boolean>((resolve) => {
-    onAbort = () => {
-      resolve(!stop.aborted);
-    };
-    handover.addEventListener("abort", onAbort, { once: true });
-  });
-  try {
-    return await Promise.race([execution.then(() => false), handedOver]);
-  } finally {
-    handover.removeEventListener("abort", onAbort);
-  }
-}
-
 /** 工具在交权之后跑完的结果 → 接手一方用来结清那次调用的东西。 */
 function toCallOutcome(result: ToolCallResult): CallOutcome {
   if (result.status === "completed") {return { kind: "output", output: result.output };}
@@ -681,6 +693,8 @@ interface SettleToolCallOptions {
   handover: AbortSignal | undefined;
   /** 单次工具执行的上限（毫秒）；`undefined` = 不限。 */
   toolTimeoutMs: number | undefined;
+  /** 子代理持久引用上报钩子（由 `runTurn` 用来归集 `subagentUsage`）。 */
+  onSubagentRef?: (data: SubagentRefData) => void;
 }
 
 // ---- 工具执行遥测（补发）：runko 的 loop 自己结算工具，AI SDK 没有机会触发
@@ -771,6 +785,38 @@ async function* settleExecution(
   const executionStartedAt = Date.now();
   notifyToolExecutionStart(opts, input);
   const progressChunks: string[] = [];
+  const liveChunks: RunkoChunk[] = [];
+  let detached = false;
+  let executionDone = false;
+  let executionResult: ToolCallResult | undefined;
+  let executionError: { value: unknown } | undefined;
+  let wake: (() => void) | undefined;
+  const notify = (): void => {
+    wake?.();
+    wake = undefined;
+  };
+  const handleSubagentProgress = (data: SubagentProgressData): void => {
+    if (detached) {return;}
+    liveChunks.push({
+      type: "data-subagent-progress",
+      id: data.childConversationId,
+      data,
+      transient: true,
+    });
+    notify();
+  };
+  const handleSubagentRef = (data: SubagentRefData): void => {
+    if (detached) {return;}
+    const part = upsertSubagentRefPart(assistantMessage, data);
+    opts.onSubagentRef?.(data);
+    liveChunks.push({
+      type: "data-subagent-ref",
+      id: part.id,
+      data: part.data,
+    });
+    notify();
+  };
+
   const execution = executeWithTimeLimit(
     {
       tool,
@@ -782,24 +828,70 @@ async function* settleExecution(
       abortSignal: opts.abortSignal,
       onProgress: (partial) => progressChunks.push(partial),
       derivedData: opts.derivedData,
+      onSubagentProgress: handleSubagentProgress,
+      onSubagentRef: handleSubagentRef,
       getSkill: opts.getSkill,
     },
-    // 等人的工具（`Tool.waitsForPerson`）自己管等多久，不套工具最长执行时间。
-    tool.waitsForPerson === true ? undefined : opts.toolTimeoutMs,
+    // 等人的工具（`waitsForPerson`）与自带预算的工具（`managedTimeout`）豁免通用工具超时。
+    tool.waitsForPerson === true || tool.managedTimeout === true ? undefined : opts.toolTimeoutMs,
   );
 
   // [交权](../../../docs/terms.md)：工具**不停**，这一轮也不再等它——部件停在 `input-available`（或
   // `approval-responded`），timing 只有 executionStartedAt，与挂起同形。结果交给调用方继续持有。
   // 等人的工具不交出去：宿主会让它以挂起收尾（它不是「在跑」，是「在等人」）。
   // 已经被中止（用户按了停止）的也不交出去：按停止收尾，别让接手的一方再跑一遍。
-  if (
-    opts.handover !== undefined &&
-    tool.waitsForPerson !== true &&
-    (await settlesAfterHandover(execution, opts.handover, opts.abortSignal))
-  ) {
+  let handoverDetached = false;
+  const onHandover = (): void => {
+    if (opts.handover !== undefined && tool.waitsForPerson !== true && !opts.abortSignal.aborted && !executionDone) {
+      handoverDetached = true;
+      notify();
+    }
+  };
+  if (opts.handover !== undefined && tool.waitsForPerson !== true) {
+    if (opts.handover.aborted && !opts.abortSignal.aborted) {
+      handoverDetached = true;
+    } else {
+      opts.handover.addEventListener("abort", onHandover, { once: true });
+    }
+  }
+
+  void execution.then(
+    (res) => {
+      executionResult = res;
+      executionDone = true;
+      notify();
+    },
+    (err: unknown) => {
+      executionError = { value: err };
+      executionDone = true;
+      notify();
+    },
+  );
+
+  try {
+    while (!handoverDetached && (!executionDone || liveChunks.length > 0)) {
+      const nextChunk = liveChunks.shift();
+      if (nextChunk !== undefined) {
+        yield nextChunk;
+        continue;
+      }
+      await new Promise<void>((resolve) => {
+        wake = resolve;
+      });
+    }
+  } finally {
+    opts.handover?.removeEventListener("abort", onHandover);
+  }
+
+  if (handoverDetached) {
+    detached = true;
     return { kind: "handed-over", call: { callId: call.toolCallId, toolName: call.toolName, outcome: execution.then(toCallOutcome) } };
   }
-  const result = await execution;
+  if (executionError !== undefined) {throw executionError.value;}
+  const result = executionResult;
+  if (result === undefined) {
+    throw new Error(`Internal error: execution finished without a result for tool "${call.toolName}".`);
+  }
 
   // transient `data-tool-progress`：只出流,绝不 push 进 assistantMessage.parts
   // （docs/logic/orchestration/tech/single-ledger.md §4.1 发现 A）。`ctx.update()` 是同步回调，生成器不能从回调内部
@@ -1162,6 +1254,7 @@ interface RunOneStepOptions {
   telemetry: SessionTelemetry | undefined;
   handover: AbortSignal | undefined;
   toolTimeoutMs: number | undefined;
+  onSubagentRef?: (data: SubagentRefData) => void;
 }
 
 /**
@@ -1285,6 +1378,14 @@ async function* runOneStep(opts: RunOneStepOptions): AsyncGenerator<RunkoChunk, 
   yield { type: "finish-step" };
   const finalStep = await result.finalStep;
 
+  const isConcurrentBatch =
+    pending.length > 1 &&
+    pending.every((call) => {
+      const tool = opts.tools[call.toolName];
+      return tool?.readOnly === true || tool?.concurrentSafe === true;
+    });
+  const sharedSupportsScope = hasScopedDerivedData(opts.derivedData);
+
   const settleOptsFor = (call: PendingToolCall): SettleToolCallOptions => ({
     call,
     assistantMessage,
@@ -1295,23 +1396,19 @@ async function* runOneStep(opts: RunOneStepOptions): AsyncGenerator<RunkoChunk, 
     onApproval: opts.onApproval,
     onReview: opts.onReview,
     onceMemory: opts.onceMemory,
-    derivedData: opts.derivedData,
+    derivedData: isConcurrentBatch && !sharedSupportsScope ? createDerivedDataCollector() : opts.derivedData,
     getSkill: opts.getSkill,
     telemetry: opts.telemetry,
     handover: opts.handover,
     toolTimeoutMs: opts.toolTimeoutMs,
+    ...(opts.onSubagentRef === undefined ? {} : { onSubagentRef: opts.onSubagentRef }),
   });
 
-  // 全只读批并行结算（2026-07-16 定案）：同一 step 的多个 tool call 是模型在
-  // 看到任何结果之前一次性写出的——参数彼此不可能依赖，模型/API 契约
-  // （parallel tool use）本就把同批调用定义为可并行的独立操作；串行只是审批
-  // 链 + 共享沙盒下的保守实现，模型并不知道也不依赖它。只读工具
-  // （`Tool.readOnly`，types.ts）承诺无副作用，整批全只读时没有写冲突可言
-  // → 并行。混入任何非只读调用则**整批**退回串行：模型偶发的"同批隐含顺序
-  // 依赖"坏批次（如先 write-file 再 bash cat 同一文件）只可能涉及写操作，
-  // 串行按书写顺序执行把它兜住。
+  // 全部为只读（`Tool.readOnly`）或并发安全（`Tool.concurrentSafe`）时并行结算：
+  // 同一 step 的多个调用在模型看到结果前一次发出，参数彼此独立；混入任何非安全写调用
+  // 则整批退回串行，按模型书写顺序兜住隐含依赖。
   const settled: SettleOutcome[] = [];
-  if (pending.length > 1 && pending.every((call) => opts.tools[call.toolName]?.readOnly === true)) {
+  if (isConcurrentBatch) {
     settled.push(...(yield* mergeSettleStreams(pending.map((call) => settleToolCall(settleOptsFor(call))))));
   } else {
     // 串行路径保的是「按模型书写的顺序执行」。所以前一个调用挂起之后，**后面的一个都不执行**：
@@ -1403,6 +1500,8 @@ export interface RunTurnOptions {
   readState?: SessionReadState;
   /** 压缩生命周期事件回调。 */
   onCompactionEvent?: (event: CompactionEvent) => void;
+  /** 压缩水合回调：仅在触发上下文压缩时读取活跃及近期可续聊子代理。 */
+  listActiveSubagents?: () => Promise<readonly RehydratedSubagent[]> | readonly RehydratedSubagent[];
 }
 
 /**
@@ -1448,6 +1547,15 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
   });
   let finalResponse = "";
   let usage: Usage = {};
+  let subagentUsage: Usage | undefined;
+  const recordedSubagentUsageIds = new Set<string>();
+  const handleSubagentRef = (ref: SubagentRefData): void => {
+    if (ref.usage === undefined) {return;}
+    if (ref.status !== "completed" && ref.status !== "failed" && ref.status !== "aborted") {return;}
+    if (recordedSubagentUsageIds.has(ref.childConversationId)) {return;}
+    recordedSubagentUsageIds.add(ref.childConversationId);
+    subagentUsage = mergeSubagentUsage(subagentUsage, ref.usage);
+  };
   let lastStepInputTokens: number | undefined;
   let lastAssistantMessage: RunkoUIMessage | undefined;
 
@@ -1497,7 +1605,11 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
         ...(opts.maxOutputTokens !== undefined ? { maxOutputTokens: opts.maxOutputTokens } : {}),
         pinnedTailIds: params.pinnedTailIds,
         planStore: opts.planStore,
-        surface: { fs: opts.fs, readState: opts.readState },
+        surface: {
+          fs: opts.fs,
+          readState: opts.readState,
+          ...(opts.listActiveSubagents !== undefined ? { listActiveSubagents: opts.listActiveSubagents } : {}),
+        },
         signal,
         tokensBefore: params.tokensBefore,
         overheadTokens,
@@ -1614,6 +1726,7 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
       telemetry: opts.telemetry,
       handover,
       toolTimeoutMs: opts.toolTimeoutMs,
+      onSubagentRef: handleSubagentRef,
     };
     // 同时结清的那几次（纯数据，不执行，所以不会再挂起或交权）先落，主那一次放最后。
     for (const also of opts.resumeAlso ?? []) {
@@ -1633,6 +1746,7 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
         telemetry: opts.telemetry,
         handover,
         toolTimeoutMs: opts.toolTimeoutMs,
+        onSubagentRef: handleSubagentRef,
       },
       resumeTarget,
       opts.resume.settlement,
@@ -1647,6 +1761,7 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
         usage,
         status: "handed-over",
         handedOver: { callIds },
+        subagentUsage,
       });
       return handedOverResult(finalResponse, usage, [resuspended.call], undefined);
     }
@@ -1664,6 +1779,7 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
         usage,
         status: "suspended",
         suspended,
+        subagentUsage,
       });
       return { finalResponse, usage, suspended };
     }
@@ -1685,14 +1801,14 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
         // 宿主给了理由就用它（见 `abortMessage`）——它比这句通用文案能解释得多。
         message: abortMessage(abortSignal, "Turn aborted by the host before this step began."),
       };
-      yield finalizeTurn({ messages: opts.messages, lastAssistantMessage, turn: opts.session.turn, turnStartedAt, turnMessagesStart, usage, status: statusForError(error), error, lastStepInputTokens });
+      yield finalizeTurn({ messages: opts.messages, lastAssistantMessage, turn: opts.session.turn, turnStartedAt, turnMessagesStart, usage, status: statusForError(error), error, lastStepInputTokens, subagentUsage });
       return { finalResponse, usage };
     }
 
     // Checkpoint H（交权）：两步之间是干净边界，直接以 `handed-over` 收尾，接手的一方从账本接着调模型。
     // **不取出插话**（不调 `drainSteers`）：没交给模型的插话留给宿主转进待发队列（取出来就没了）。
     if (handedOverNow(handover)) {
-      yield finalizeTurn({ messages: opts.messages, lastAssistantMessage: lastIfAssistant(opts.messages, lastAssistantMessage), turn: opts.session.turn, turnStartedAt, turnMessagesStart, usage, status: "handed-over", handedOver: { callIds: [] }, lastStepInputTokens });
+      yield finalizeTurn({ messages: opts.messages, lastAssistantMessage: lastIfAssistant(opts.messages, lastAssistantMessage), turn: opts.session.turn, turnStartedAt, turnMessagesStart, usage, status: "handed-over", handedOver: { callIds: [] }, lastStepInputTokens, subagentUsage });
       return handedOverResult(finalResponse, usage, [], undefined);
     }
 
@@ -1736,6 +1852,7 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
               status: statusForError(error),
               error,
               lastStepInputTokens,
+              subagentUsage,
             });
             return { finalResponse, usage };
           }
@@ -1750,6 +1867,7 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
               status: "handed-over",
               handedOver: { callIds: [] },
               lastStepInputTokens,
+              subagentUsage,
             });
             return handedOverResult(finalResponse, usage, [], undefined);
           }
@@ -1764,7 +1882,7 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
           code: "context_overflow",
           message: `Estimated context size (~${Math.round(estimated)} tokens) exceeds maxContextTokens (${opts.maxContextTokens}).`,
         };
-        yield finalizeTurn({ messages: opts.messages, lastAssistantMessage, turn: opts.session.turn, turnStartedAt, turnMessagesStart, usage, status: statusForError(error), error, lastStepInputTokens });
+        yield finalizeTurn({ messages: opts.messages, lastAssistantMessage, turn: opts.session.turn, turnStartedAt, turnMessagesStart, usage, status: statusForError(error), error, lastStepInputTokens, subagentUsage });
         return { finalResponse, usage };
       }
     }
@@ -1794,6 +1912,7 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
           telemetry: opts.telemetry,
           handover,
           toolTimeoutMs: opts.toolTimeoutMs,
+          onSubagentRef: handleSubagentRef,
         });
         let next = await stepGen.next();
         while (!next.done) {
@@ -1815,6 +1934,7 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
             status: "handed-over",
             handedOver: { callIds: [] },
             lastStepInputTokens,
+            subagentUsage,
           });
           return handedOverResult(finalResponse, usage, [], undefined);
         }
@@ -1854,6 +1974,7 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
               status: statusForError(abortedErr),
               error: abortedErr,
               lastStepInputTokens,
+              subagentUsage,
             });
             return { finalResponse, usage };
           }
@@ -1866,6 +1987,7 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
               status: "handed-over",
               handedOver: { callIds: [] },
               lastStepInputTokens,
+              subagentUsage,
             });
             return handedOverResult(finalResponse, usage, [], undefined);
           }
@@ -1887,6 +2009,7 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
           status: statusForError(runkoError),
           error: runkoError,
           lastStepInputTokens,
+          subagentUsage,
         });
         return { finalResponse, usage };
       }
@@ -1913,6 +2036,7 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
         handedOver: { callIds: stepOutcome.handedOver.map((call) => call.callId) },
         ...(stepOutcome.suspended === undefined ? {} : { suspended: stepOutcome.suspended }),
         lastStepInputTokens,
+        subagentUsage,
       });
       return handedOverResult(finalResponse, usage, stepOutcome.handedOver, stepOutcome.suspended);
     }
@@ -1933,6 +2057,7 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
         status: "suspended",
         suspended: stepOutcome.suspended,
         lastStepInputTokens,
+        subagentUsage,
       });
       return { finalResponse, usage, suspended: stepOutcome.suspended };
     }
@@ -1941,7 +2066,7 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
       // Checkpoint B：turn 即将收尾——先取出插话，保证还没注入的插话不被吞掉。
       const drainedAtFinish = yield* drainSteerMessages(opts.drainSteers, opts.messages);
       if (drainedAtFinish.length === 0) {
-        yield finalizeTurn({ messages: opts.messages, lastAssistantMessage, turn: opts.session.turn, turnStartedAt, turnMessagesStart, usage, status: "completed", lastStepInputTokens });
+        yield finalizeTurn({ messages: opts.messages, lastAssistantMessage, turn: opts.session.turn, turnStartedAt, turnMessagesStart, usage, status: "completed", lastStepInputTokens, subagentUsage });
         return { finalResponse, usage };
       }
       if (stepIndex === opts.maxTurnsPerRun) {
@@ -1959,6 +2084,7 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
           status: statusForError(error),
           error,
           lastStepInputTokens,
+          subagentUsage,
         });
         return { finalResponse, usage };
       }
@@ -1987,6 +2113,7 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
         status: statusForError(error),
         error,
         lastStepInputTokens,
+        subagentUsage,
       });
       return { finalResponse, usage };
     }
@@ -1998,6 +2125,6 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<RunkoChunk,
     code: "max_turns",
     message: `maxTurnsPerRun (${opts.maxTurnsPerRun}) leaves no steps to run.`,
   };
-  yield finalizeTurn({ messages: opts.messages, lastAssistantMessage, turn: opts.session.turn, turnStartedAt, turnMessagesStart, usage, status: statusForError(error), error, lastStepInputTokens });
+  yield finalizeTurn({ messages: opts.messages, lastAssistantMessage, turn: opts.session.turn, turnStartedAt, turnMessagesStart, usage, status: statusForError(error), error, lastStepInputTokens, subagentUsage });
   return { finalResponse, usage };
 }

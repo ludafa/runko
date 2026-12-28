@@ -6,10 +6,10 @@
  * 它要连真库，所以**给了 `RUNKO_TEST_MYSQL_URL` 才跑**（没给就跳过并说明原因）——
  * MySQL 没有进程内的替身。
  */
-import type { ConformanceCase } from "@runko/conformance";
-import { persistenceCases } from "@runko/conformance";
+import type { ConformanceCase, SubagentLinkConformanceSetup } from "@runko/conformance";
+import { persistenceCases, subagentLinkCases } from "@runko/conformance";
 import { createPool } from "mysql2";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 
 import { mysqlArbitration, mysqlPersistence, migrate } from "../src/index.js";
 
@@ -97,5 +97,31 @@ if (URL === undefined) {
 
       pool.end();
     });
+  });
+
+  let subagentPool: Promise<ReturnType<typeof createPool>> | undefined;
+  const sharedSubagentPool = (): Promise<ReturnType<typeof createPool>> => {
+    subagentPool ??= (async () => {
+      const pool = createPool(URL);
+      await migrate(pool);
+      return pool;
+    })();
+    return subagentPool;
+  };
+
+  afterAll(async () => {
+    if (subagentPool !== undefined) {
+      await (await subagentPool).promise().end();
+    }
+  });
+
+  runCases<SubagentLinkConformanceSetup>("persist-mysql · 子代理关联", subagentLinkCases, async () => {
+    const pool = await sharedSubagentPool();
+    await pool.promise().query("DELETE FROM agent_subagent_links");
+    const { subagents } = mysqlPersistence(pool);
+    if (subagents === undefined) {
+      throw new Error("mysqlPersistence 应当带子代理关联记录");
+    }
+    return { subagents };
   });
 }

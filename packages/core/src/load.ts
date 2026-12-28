@@ -9,3 +9,4 @@
  */
 export * from "./load/load-agent.js";
 export * from "./load/load-agent-fs.js";
+export * from "./load/parse-subagent.js";

@@ -6,10 +6,10 @@
  * 它要连真库，所以**给了 `RUNKO_TEST_POSTGRES_URL` 才跑**（没给就跳过并说明原因）——
  * Postgres 没有进程内的替身。
  */
-import type { ConformanceCase } from "@runko/conformance";
-import { persistenceCases } from "@runko/conformance";
+import type { ConformanceCase, SubagentLinkConformanceSetup } from "@runko/conformance";
+import { persistenceCases, subagentLinkCases } from "@runko/conformance";
 import { Pool } from "pg";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 
 import { postgresArbitration, postgresPersistence, migrate } from "../src/index.js";
 
@@ -97,5 +97,31 @@ if (URL === undefined) {
 
       await pool.end();
     });
+  });
+
+  let subagentPool: Promise<Pool> | undefined;
+  const sharedSubagentPool = (): Promise<Pool> => {
+    subagentPool ??= (async () => {
+      const pool = new Pool({ connectionString: URL });
+      await migrate(pool);
+      return pool;
+    })();
+    return subagentPool;
+  };
+
+  afterAll(async () => {
+    if (subagentPool !== undefined) {
+      await (await subagentPool).end();
+    }
+  });
+
+  runCases<SubagentLinkConformanceSetup>("persist-postgres · 子代理关联", subagentLinkCases, async () => {
+    const pool = await sharedSubagentPool();
+    await pool.query("DELETE FROM agent_subagent_links");
+    const { subagents } = postgresPersistence(pool);
+    if (subagents === undefined) {
+      throw new Error("postgresPersistence 应当带子代理关联记录");
+    }
+    return { subagents };
   });
 }

@@ -60,3 +60,33 @@ export function createAskUserTool(
     },
   });
 }
+
+export type EscalateAskUserResult =
+  | { kind: "suspended"; reason: "awaiting-parent" }
+  | { kind: "unavailable"; message: string };
+
+/**
+ * `hitl: "escalate"` 子代理使用的 `ask-user` 实现：
+ * 将问题持久化后挂起子会话并等待父代理通过 `message-agent` 代答恢复。
+ */
+export function createEscalateAskUserTool(
+  escalate: (req: { callId: string; question: string; options?: string[] }) => Promise<EscalateAskUserResult>,
+): Tool {
+  return defineTool({
+    description:
+      "Ask the parent agent a question when you need clarification or a decision you cannot resolve yourself. " +
+      "Your turn will pause until the parent agent replies (or escalates to the user).",
+    inputSchema: askUserInputSchema,
+    // 与普通 `ask-user` 一样由挂起机制控盘，不套用通用工具超时也不作为在跑工具交权。
+    waitsForPerson: true,
+    execute: async (input, ctx) => {
+      const outcome = await escalate({
+        callId: ctx.callId,
+        question: input.question,
+        ...(input.options !== undefined ? { options: input.options } : {}),
+      });
+      if (outcome.kind === "suspended") {return ctx.suspend(outcome.reason);}
+      return outcome.message;
+    },
+  });
+}

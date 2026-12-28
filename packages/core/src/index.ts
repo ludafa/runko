@@ -22,6 +22,7 @@ export * from "./events.js";
 export * from "./state.js";
 export * from "./tool.js";
 export * from "./agent.js";
+export * from "./subagent.js";
 export * from "./skill.js";
 export * from "./skills/loader.js";
 export * from "./skills/registry.js";

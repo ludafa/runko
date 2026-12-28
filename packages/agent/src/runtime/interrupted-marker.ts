@@ -19,14 +19,30 @@
  */
 import { pendingCallIds } from "@runko/core";
 import type { RunkoUIMessage } from "@runko/core";
+import { getToolName, isStaticToolUIPart } from "ai";
 
 import type { Grant } from "../arbitration.js";
 import type { Persistence } from "../persistence.js";
 
+/** 等待子代理结果的工具名（审批中仍算等人，仅在执行挂起态算等待子代理）。 */
+export const SUBAGENT_WAIT_TOOL_NAMES: ReadonlySet<string> = new Set(["spawn-agent", "wait-agent"]);
+
+/** 账本末尾单条悬空工具调用的最小元信息。 */
+export interface PendingCallInfo {
+  callId: string;
+  toolName: string;
+  input: unknown;
+  /** `true` = 正在等待子代理（非 `approval-requested` 的 `spawn-agent` / `wait-agent`）。 */
+  isSubagentWait: boolean;
+}
+
+/** 账本末尾悬空调用的四态语义分类，用于把等待子代理与等待人工彻底解耦。 */
+export type PendingCallsKind = "none" | "awaiting_human" | "awaiting_subagent" | "mixed";
+
 export type InterruptedMarkerOutcome =
   | { written: true; seq: number; message: RunkoUIMessage }
-  /** `awaiting_human`：账本末尾有悬空调用，这个会话还在挂起——不写（见文件头）。 */
-  | { written: false; reason: "lost_ownership" | "rejected" | "awaiting_human" };
+  /** `awaiting_human` / `awaiting_subagent`：账本末尾有悬空调用，会话仍在挂起——不写（见文件头）。 */
+  | { written: false; reason: "lost_ownership" | "rejected" | "awaiting_human" | "awaiting_subagent" };
 
 /**
  * ## 账本末尾有悬空调用时，不写
@@ -42,7 +58,11 @@ export async function appendInterruptedMarker(
   grant: Grant,
   reason: string,
 ): Promise<InterruptedMarkerOutcome> {
-  if (await ledgerEndsWithPendingCalls(persistence, grant.conversationId)) {
+  const pendingKind = classifyPendingCalls(await readLedgerEnd(persistence, grant.conversationId));
+  if (pendingKind === "awaiting_subagent") {
+    return { written: false, reason: "awaiting_subagent" };
+  }
+  if (pendingKind !== "none") {
     return { written: false, reason: "awaiting_human" };
   }
   const allocated = await grant.nextSeq();
@@ -82,6 +102,44 @@ export async function ledgerEndsWithPendingCalls(persistence: Persistence, conve
 /** 账本末尾那条消息里悬着的 callId。 */
 export async function pendingCallIdsAtLedgerEnd(persistence: Persistence, conversationId: string): Promise<string[]> {
   return pendingCallIds(await readLedgerEnd(persistence, conversationId));
+}
+
+/** 列出账本末尾消息里的全部悬空工具调用，并标注其是否属于等待子代理调用。 */
+export function listPendingCalls(tail: RunkoUIMessage[]): PendingCallInfo[] {
+  const last = tail[tail.length - 1];
+  if (last === undefined) {return [];}
+  const pendingSet = new Set(pendingCallIds(tail));
+  if (pendingSet.size === 0) {return [];}
+  const result: PendingCallInfo[] = [];
+  for (const part of last.parts) {
+    if (!isStaticToolUIPart(part) || !pendingSet.has(part.toolCallId)) {continue;}
+    const toolName = getToolName(part);
+    const isSubagentWait =
+      SUBAGENT_WAIT_TOOL_NAMES.has(toolName) &&
+      (part.state === "input-available" || (part.state === "approval-responded" && part.approval.approved === true));
+    result.push({
+      callId: part.toolCallId,
+      toolName,
+      input: part.input,
+      isSubagentWait,
+    });
+  }
+  return result;
+}
+
+/** 对账本末尾悬空调用做四态分类，区分等待人工、等待子代理与混合态。 */
+export function classifyPendingCalls(tail: RunkoUIMessage[]): PendingCallsKind {
+  const pending = listPendingCalls(tail);
+  if (pending.length === 0) {return "none";}
+  let hasSubagent = false;
+  let hasHuman = false;
+  for (const call of pending) {
+    if (call.isSubagentWait) {hasSubagent = true;}
+    else {hasHuman = true;}
+  }
+  if (hasSubagent && hasHuman) {return "mixed";}
+  if (hasSubagent) {return "awaiting_subagent";}
+  return "awaiting_human";
 }
 
 /**

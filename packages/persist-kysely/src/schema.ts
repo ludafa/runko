@@ -1,5 +1,5 @@
 /**
- * 七张表的 Kysely 类型。**这是本包唯一的「表长什么样」的事实来源**——DDL 与全部查询
+ * 八张表的 Kysely 类型。**这是本包唯一的「表长什么样」的事实来源**——DDL 与全部查询
  * 都从它推类型，改一个字段编译器会把所有该改的地方指出来。
  *
  * 字段语义见[架构总纲 §3](../../../docs/architecture/tech/agent-kernel.md)，不在这里复述。
@@ -18,6 +18,7 @@ export const LEASES_TABLE = "agent_leases";
 export const HANDOVER_TABLE = "agent_handover";
 export const NODES_TABLE = "agent_nodes";
 export const TAILS_TABLE = "agent_tool_tails";
+export const SUBAGENT_LINKS_TABLE = "agent_subagent_links";
 
 /** [账本](../../../docs/terms.md)：一个会话的全部成品消息。 */
 export interface LedgerTable {
@@ -132,6 +133,26 @@ export interface ToolTailsTable {
 }
 
 /**
+ * [子代理](../../../docs/terms.md)父子会话关联记录。
+ */
+export interface SubagentLinksTable {
+  child_conversation_id: string;
+  parent_conversation_id: string;
+  root_conversation_id: string;
+  parent_call_id: string;
+  agent_name: string;
+  depth: number;
+  status: string;
+  /** `SubagentEscalation` 的 JSON。`null` = 无待父代答的问题。 */
+  escalation: string | null;
+  /** `Usage` 的 JSON。`null` = 尚未汇总用量。 */
+  usage: string | null;
+  summary: string | null;
+  created_at: number;
+  settled_at: number | null;
+}
+
+/**
  * 本包要求的库形状。宿主自己带 Kysely 实例时，把它并进自己的 `Database` 类型：
  *
  * ```ts
@@ -148,4 +169,5 @@ export interface RunkoDatabase {
   agent_handover: HandoverTable;
   agent_nodes: NodesTable;
   agent_tool_tails: ToolTailsTable;
+  agent_subagent_links: SubagentLinksTable;
 }

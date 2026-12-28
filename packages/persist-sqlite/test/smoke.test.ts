@@ -5,8 +5,8 @@
  *
  * SQLite 这一档零外部依赖，所以顺便把整套一致性用例也跑一遍——白捡的覆盖。
  */
-import type { ConformanceCase } from "@runko/conformance";
-import { persistenceCases } from "@runko/conformance";
+import type { ConformanceCase, SubagentLinkConformanceSetup } from "@runko/conformance";
+import { persistenceCases, subagentLinkCases } from "@runko/conformance";
 import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 
@@ -46,12 +46,54 @@ runCases("persist-sqlite", persistenceCases, async () => {
   };
 });
 
+runCases<SubagentLinkConformanceSetup>("persist-sqlite · 子代理关联", subagentLinkCases, async () => {
+  const db = new Database(":memory:");
+  await migrate(db);
+  const { subagents } = sqlitePersistence(db);
+  if (subagents === undefined) {
+    db.close();
+    throw new Error("sqlitePersistence 应当带子代理关联记录");
+  }
+  return {
+    subagents,
+    cleanup: () => {
+      db.close();
+    },
+  };
+});
+
 describe("persist-sqlite", () => {
-  it("migrate 幂等", async () => {
+  it("migrate 幂等——连续调用两次不报错且保留已有数据", async () => {
     const db = new Database(":memory:");
     await migrate(db);
     await migrate(db);
-    expect(await sqlitePersistence(db).ledger.maxSeq("c1")).toBe(0);
+    const persistence = sqlitePersistence(db);
+    expect(await persistence.ledger.maxSeq("c1")).toBe(0);
+    if (persistence.subagents === undefined) {
+      db.close();
+      throw new Error("sqlitePersistence 应当带子代理关联记录");
+    }
+    await persistence.subagents.create({
+      childConversationId: "child-1",
+      parentConversationId: "parent-1",
+      rootConversationId: "root-1",
+      parentCallId: "call-1",
+      agentName: "worker",
+      depth: 1,
+      status: "running",
+      createdAt: 1000,
+    });
+    await migrate(db);
+    expect(await persistence.subagents.get("child-1")).toEqual({
+      childConversationId: "child-1",
+      parentConversationId: "parent-1",
+      rootConversationId: "root-1",
+      parentCallId: "call-1",
+      agentName: "worker",
+      depth: 1,
+      status: "running",
+      createdAt: 1000,
+    });
     db.close();
   });
 });

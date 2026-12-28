@@ -114,6 +114,8 @@ export interface RunkoMessageMetadata {
   compaction?: CompactionMetadata;
   /** 本轮最后一步单次模型调用的真实 inputTokens（不累加多步），供跨轮精确恢复上下文水位。 */
   lastStepInputTokens?: number;
+  /** 本轮派生子代理累计消耗的 token 用量；仅用于展示与计费汇总，不计入 `lastStepInputTokens`。 */
+  subagentUsage?: Usage;
 }
 
 export const runkoMessageMetadataSchema: z.ZodType<RunkoMessageMetadata> = z.object({
@@ -128,6 +130,7 @@ export const runkoMessageMetadataSchema: z.ZodType<RunkoMessageMetadata> = z.obj
   handedOver: z.object({ callIds: z.array(z.string()) }).optional(),
   compaction: compactionMetadataSchema.optional(),
   lastStepInputTokens: z.number().nonnegative().optional(),
+  subagentUsage: usageMetadataSchema.optional(),
 });
 
 // ============================================================================
@@ -196,6 +199,48 @@ const compactionStatusDataSchema = z.object({
 });
 export type CompactionStatusData = z.infer<typeof compactionStatusDataSchema>;
 
+const subagentPhaseSchema = z.enum([
+  "started",
+  "running",
+  "awaiting-human",
+  "awaiting-parent",
+  "completed",
+  "failed",
+  "aborted",
+]);
+export type SubagentPhase = z.infer<typeof subagentPhaseSchema>;
+
+const subagentRefStatusSchema = z.enum([
+  "running",
+  "awaiting-human",
+  "awaiting-parent",
+  "completed",
+  "failed",
+  "aborted",
+]);
+export type SubagentRefStatus = z.infer<typeof subagentRefStatusSchema>;
+
+/** transient 子代理实时进度部件：只直播、不落账本（docs/logic/orchestration/tech/subagent.md §3.3）。 */
+const subagentProgressDataSchema = z.object({
+  callId: z.string(),
+  childConversationId: z.string(),
+  agentName: z.string(),
+  phase: subagentPhaseSchema,
+  text: z.string(),
+});
+export type SubagentProgressData = z.infer<typeof subagentProgressDataSchema>;
+
+/** 持久子代理引用部件：随父账本落盘，供折叠卡与回放按需订阅子会话（docs/logic/orchestration/tech/subagent.md §3.3）。 */
+const subagentRefDataSchema = z.object({
+  callId: z.string(),
+  childConversationId: z.string(),
+  agentName: z.string(),
+  status: subagentRefStatusSchema,
+  durationMs: z.number().optional(),
+  usage: usageMetadataSchema.optional(),
+});
+export type SubagentRefData = z.infer<typeof subagentRefDataSchema>;
+
 /**
  * `type`（非 `interface`）是刻意的：ai 的 `UIDataTypes`（`Record<string,
  * unknown>`）约束要求实参结构性地满足"带字符串索引签名"——`interface` 声明
@@ -210,6 +255,8 @@ export type RunkoDataParts = {
   "tool-progress": ToolProgressData;
   "tool-timing": ToolTimingData;
   "compaction-status": CompactionStatusData;
+  "subagent-progress": SubagentProgressData;
+  "subagent-ref": SubagentRefData;
 };
 
 /** `validateUIMessages()`/`safeValidateUIMessages()` 的 `dataSchemas`——按 data 部件名索引。 */
@@ -220,6 +267,8 @@ export const runkoDataPartSchemas: { [NAME in keyof RunkoDataParts & string]: z.
   "tool-progress": toolProgressDataSchema,
   "tool-timing": toolTimingDataSchema,
   "compaction-status": compactionStatusDataSchema,
+  "subagent-progress": subagentProgressDataSchema,
+  "subagent-ref": subagentRefDataSchema,
 };
 
 // ============================================================================

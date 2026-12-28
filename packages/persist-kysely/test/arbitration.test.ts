@@ -17,7 +17,7 @@
  * 「新鲜」的心跳时刻。
  */
 import { PGlite } from "@electric-sql/pglite";
-import type { ToolTailStore } from "@runko/agent";
+import type { SubagentLinkStore, ToolTailStore } from "@runko/agent";
 import type {
   ArbitrationConformanceSetup,
   ConformanceCase,
@@ -25,6 +25,7 @@ import type {
   MultiNodeConformanceSetup,
   NodeRegistryConformanceSetup,
   RestartConformanceSetup,
+  SubagentLinkConformanceSetup,
   TakeoverConformanceSetup,
   ToolTailConformanceSetup,
 } from "@runko/conformance";
@@ -36,6 +37,7 @@ import {
   arbitrationTakeoverReportCases,
   handoverCases,
   nodeRegistryCases,
+  subagentLinkCases,
   toolTailCases,
 } from "@runko/conformance";
 import Database from "better-sqlite3";
@@ -422,6 +424,57 @@ if (MYSQL_URL !== undefined) {
     const db = await sharedRealMysql(MYSQL_URL);
     await clearTails(db);
     return { tails: tailsOf(db, "mysql") };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 子代理关联
+// ---------------------------------------------------------------------------
+
+function clearSubagents(db: Kysely<RunkoDatabase>): Promise<void> {
+  return db.deleteFrom("agent_subagent_links").execute().then(() => undefined);
+}
+
+/** `Persistence.subagents` 是可选字段，`kyselyPersistence` 实际总是带它——没带就是实现坏了。 */
+function subagentsOf(db: Kysely<RunkoDatabase>, flavor: Flavor): SubagentLinkStore {
+  const subagents = kyselyPersistence(db, { flavor }).subagents;
+  if (subagents === undefined) {
+    throw new Error("kyselyPersistence 应该总是带 subagents");
+  }
+  return subagents;
+}
+
+runCases<SubagentLinkConformanceSetup>("lease · sqlite · 子代理关联", subagentLinkCases, async () => {
+  const sqlite = new Database(":memory:");
+  const db = new Kysely<RunkoDatabase>({ dialect: new SqliteDialect({ database: sqlite }) });
+  await migrate(db, { flavor: "sqlite" });
+  return {
+    subagents: subagentsOf(db, "sqlite"),
+    cleanup: async () => {
+      await db.destroy();
+    },
+  };
+});
+
+runCases<SubagentLinkConformanceSetup>("lease · postgres (pglite) · 子代理关联", subagentLinkCases, async () => {
+  const db = await sharedPglite();
+  await clearSubagents(db);
+  return { subagents: subagentsOf(db, "postgres") };
+});
+
+if (POSTGRES_URL !== undefined) {
+  runCases<SubagentLinkConformanceSetup>("lease · postgres (真库) · 子代理关联", subagentLinkCases, async () => {
+    const db = await sharedRealPostgres(POSTGRES_URL);
+    await clearSubagents(db);
+    return { subagents: subagentsOf(db, "postgres") };
+  });
+}
+
+if (MYSQL_URL !== undefined) {
+  runCases<SubagentLinkConformanceSetup>("lease · mysql (真库) · 子代理关联", subagentLinkCases, async () => {
+    const db = await sharedRealMysql(MYSQL_URL);
+    await clearSubagents(db);
+    return { subagents: subagentsOf(db, "mysql") };
   });
 }
 

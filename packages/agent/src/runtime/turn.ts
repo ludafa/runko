@@ -12,30 +12,47 @@ import type {
   ApprovalPolicy,
   ApprovalReviewer,
   CompactionEvent,
+  DerivedDataCollector,
+  RehydratedSubagent,
   RunkoChunk,
   RunkoMessageMetadata,
   RunkoUIMessage,
   SessionOptions,
   SessionState,
   Settlement,
+  SubagentDefinition,
+  SubagentHitlPolicy,
+  SubagentRefData,
   Tool,
   TurnResult,
 } from "@runko/core";
-import { deriveActiveMessages, sessionStateSchema } from "@runko/core";
+import {
+  buildAvailableSubagentsBlock,
+  createDerivedDataCollector,
+  DEFAULT_SUBAGENT_MAX_CONCURRENT,
+  DEFAULT_SUBAGENT_MAX_DEPTH,
+  DEFAULT_SUBAGENT_MAX_TURNS,
+  deriveActiveMessages,
+  sessionStateSchema,
+} from "@runko/core";
 
 import { describeError } from "../logger.js";
-import type { LedgerEntry } from "../persistence.js";
-import type { TurnPreparation } from "../prepare.js";
+import type { LedgerEntry, SubagentLink } from "../persistence.js";
+import type { SubagentContext, TurnPreparation } from "../prepare.js";
 import type { Frame, TurnStatus } from "../types.js";
 import type { RuntimeContext } from "./context.js";
-import { createAskUserTool } from "./ask-user.js";
+import { ASK_USER_TIMEOUT_MESSAGE, createAskUserTool, createEscalateAskUserTool } from "./ask-user.js";
+import type { EscalateAskUserResult } from "./ask-user.js";
 import type { ActiveTurn } from "./registry.js";
 import { ledgerEndsWithPendingCalls } from "./interrupted-marker.js";
-import { ABORT_DENY_MESSAGE, ABORT_REASON_USER, OWNERSHIP_LOST_MESSAGE } from "./reasons.js";
+import { ABORT_DENY_MESSAGE, ABORT_REASON_USER, AUTO_DENY_MESSAGE, OWNERSHIP_LOST_MESSAGE } from "./reasons.js";
 import { requeueInputFront } from "./requeue.js";
 import type { DrivenSession } from "./session-factory.js";
+import { isActiveSubagentStatus, isTerminalSubagentStatus, mergeUsage } from "./subagent-bridge.js";
+import { createSubagentToolSuite } from "./subagent-tools.js";
 
 const LOG_SCOPE = "agent:turn";
+const MAX_REHYDRATED_SUBAGENTS = 20;
 
 /**
  * 哪些 chunk 值得留进[进行中草稿](../../../../docs/terms.md)。
@@ -158,14 +175,14 @@ export async function driveTurn(ctx: RuntimeContext, turn: ActiveTurn): Promise<
   // 把 grant 停掉——不补这一句，这一轮会照常装配、跑模型、动沙盒，而每一次写账本都被拒。
   if (turn.grant.signal.aborted) {onOwnershipLost();}
 
+  let enteredParentFs = false;
+  let roleTimeoutTimer: ReturnType<typeof setTimeout> | undefined;
   try {
     // ---- 装配 ----
-    const entries = await ctx.persistence.ledger.read(conversationId);
-    const resume = buildResumeState(conversationId, entries);
-    const priorMessageCount = resume.messages.length;
-    // 三个停止检查点**只对普通轮生效**。恢复轮不走「停止就补一条用户消息 + 已停止」的捷径——
-    // 那会把收尾标记追加在悬空调用后面，永久弄坏这个会话（挂起与恢复 · 技术方案 §5.9）。它必须走到 core，
-    // 在那里把停止当成「拒绝」来结清那次调用（`openTurnStream`）。
+    const subagentLink =
+      ctx.persistence.subagents === undefined ? undefined : await ctx.persistence.subagents.get(conversationId);
+    turn.subagentLink = subagentLink;
+    let entries = await ctx.persistence.ledger.read(conversationId);
     const stopBeforeCore = (): boolean => turn.aborted && turn.resume === undefined;
     // [交权](../../../../docs/terms.md)落在装配阶段：中止装配、**什么都不写**，普通轮的输入放回待发队列最前面，
     // 接手的一方出队重来（docs/logic/orchestration/tech/handover.md §6 第一行）。
@@ -175,6 +192,28 @@ export async function driveTurn(ctx: RuntimeContext, turn: ActiveTurn): Promise<
     if (stopBeforeCore()) {return await finishAborted(ctx, turn, publish);}
     if (handedOverBeforeCore()) {return await finishHandedOverBeforeCore(ctx, turn);}
 
+    if (entries.length === 0 && subagentLink !== undefined) {
+      const forked = ctx.subagents.takeForkedPrefix(conversationId);
+      if (forked !== undefined && forked.length > 0) {
+        for (const message of forked) {
+          const allocated = await turn.grant.nextSeq();
+          if (!allocated.ok) {break;}
+          const written = await ctx.persistence.ledger.append({
+            conversationId,
+            seq: allocated.seq,
+            message,
+            ts: Date.now(),
+          });
+          if (!written.ok) {break;}
+        }
+        entries = await ctx.persistence.ledger.read(conversationId);
+      }
+    }
+
+    const resume = buildResumeState(conversationId, entries);
+    const priorMessageCount = resume.messages.length;
+    const subagentContext = buildSubagentContext(ctx, subagentLink);
+
     const preparation = await ctx.prepareTurn({
       conversationId,
       input: turn.input,
@@ -182,7 +221,14 @@ export async function driveTurn(ctx: RuntimeContext, turn: ActiveTurn): Promise<
       signal: AbortSignal.any([turn.abortController.signal, turn.handoverController.signal]),
       ...(turn.resume !== undefined ? { resume: { callId: turn.resume.callId } } : {}),
       ...(turn.continuation === true ? { continuation: true as const } : {}),
+      ...(subagentContext !== undefined ? { subagent: subagentContext } : {}),
     });
+
+    const effectiveFs = preparation.workspace ?? preparation.fs;
+    if (ctx.persistence.subagents !== undefined && effectiveFs !== undefined) {
+      ctx.subagents.enterParentTurn(conversationId, effectiveFs);
+      enteredParentFs = true;
+    }
 
     // 停止 / 交权检查点：装配那几个远程调用（取沙盒、扫 skill）掐不断，但既然已经知道
     // 用户要停（或节点要走），就别再往下白跑建 session。
@@ -195,9 +241,29 @@ export async function driveTurn(ctx: RuntimeContext, turn: ActiveTurn): Promise<
       return await finishHandedOverBeforeCore(ctx, turn);
     }
 
+    const derivedData = createDerivedDataCollector();
+    const subagentRole =
+      subagentLink === undefined
+        ? undefined
+        : (preparation.subagents ?? ctx.agent.subagents)?.find((def) => def.name === subagentLink.agentName);
+    turn.subagentHitl = subagentLink === undefined ? undefined : resolveSubagentHitl(ctx, subagentLink, subagentRole);
+    if (subagentRole?.timeoutMs !== undefined && !turn.aborted) {
+      const budgetMs = subagentRole.timeoutMs;
+      roleTimeoutTimer = setTimeout(() => {
+        if (turn.aborted) {return;}
+        turn.aborted = true;
+        turn.abortReason = `Subagent "${subagentRole.name}" exceeded its timeout budget (${String(budgetMs)}ms).`;
+        void ctx.human.settleAllPending(turn, ABORT_DENY_MESSAGE).finally(() => {
+          ctx.subagents.cancelPendingWaits(turn);
+          turn.abortController.abort(new Error(turn.abortReason));
+        });
+      }, budgetMs);
+      if (typeof roleTimeoutTimer.unref === "function") {roleTimeoutTimer.unref();}
+    }
+
     const session = await ctx.sessionFactory(
-      buildAgentDefinition(ctx, turn, preparation),
-      buildSessionOptions(ctx, turn, preparation, resume),
+      buildAgentDefinition(ctx, turn, preparation, { subagentLink, subagentRole, derivedData }),
+      buildSessionOptions(ctx, turn, preparation, resume, { subagentLink, subagentRole, derivedData }),
     );
 
     if (stopBeforeCore()) {
@@ -210,6 +276,13 @@ export async function driveTurn(ctx: RuntimeContext, turn: ActiveTurn): Promise<
     }
 
     // ---- 就地升级成真正在跑的那一轮 ----
+    if (
+      turn.resume !== undefined &&
+      subagentLink !== undefined &&
+      (subagentLink.status === "awaiting-human" || subagentLink.status === "awaiting-parent")
+    ) {
+      await ctx.subagents.markChildRunning(turn, subagentLink, `Resumed subagent "${subagentLink.agentName}".`);
+    }
     turn.phase = "running";
     turn.steer = (input: string): boolean => session.steer?.(input) ?? false;
     notifyHook(ctx, () => {
@@ -279,6 +352,8 @@ export async function driveTurn(ctx: RuntimeContext, turn: ActiveTurn): Promise<
     publish({ kind: "chunk", chunk: { type: "message-metadata", messageMetadata: metadata } });
     return { status: "crashed" };
   } finally {
+    if (roleTimeoutTimer !== undefined) {clearTimeout(roleTimeoutTimer);}
+    if (enteredParentFs) {ctx.subagents.leaveParentTurn(conversationId);}
     turn.grant.signal.removeEventListener("abort", onOwnershipLost);
   }
 }
@@ -515,6 +590,9 @@ async function consumeStream(
         step = await generator.next();
         continue;
       }
+      if (chunk.type === "tool-input-available" && chunk.toolName !== "list-agents") {
+        turn.consecutiveListAgentCalls = 0;
+      }
       if (isDurableChunk(chunk)) {turn.draft.push(chunk);}
       publish({ kind: "chunk", chunk });
 
@@ -600,7 +678,15 @@ async function finalize(
     return { outcome: "incomplete", flushed: alreadyFlushed };
   }
 
-  const newMessages = messagesToPersist(turn, state.messages, opts);
+  let newMessages = messagesToPersist(turn, state.messages, opts);
+  if (alreadyFlushed === 0 && turn.resume?.subagentLinks !== undefined && turn.resume.subagentLinks.length > 0) {
+    const revised = state.messages[opts.priorMessageCount - 1];
+    if (revised !== undefined) {
+      const enriched = applySettledSubagentRefs(revised, turn.resume.subagentLinks);
+      const revisedWasIncluded = newMessages.length > 0 && newMessages[0]?.id === revised.id;
+      newMessages = revisedWasIncluded ? [enriched, ...newMessages.slice(1)] : [enriched, ...newMessages];
+    }
+  }
   // core 按先进先出注入插话，数一下进了账本的有几条，剩下的在收尾时转进待发队列（见 `queue.ts` 的 `shouldRequeueSteers`）。
   turn.steersDelivered = newMessages.filter((message) => message.role === "user" && message.metadata?.steered === true).length;
   const pending = newMessages.slice(alreadyFlushed);
@@ -724,23 +810,297 @@ function canonicalJson(value: unknown): string {
   return JSON.stringify(value) ?? "null";
 }
 
-/** `agent` 定义 + 这一轮的覆盖项（模型/指令/skills/工具/压缩配置）。 */
-export function buildAgentDefinition(ctx: RuntimeContext, turn: ActiveTurn, preparation: TurnPreparation): AgentDefinition {
-  // 顺序即优先级：内置 `ask-user` 垫底，`agent.tools` 覆盖它，这一轮的 `preparation.tools`
-  // 再覆盖前两者——宿主永远能用同名工具换掉框架给的那个。
-  const tools: Record<string, Tool> = {
-    ...(ctx.askUser
-      ? { "ask-user": createAskUserTool((req) => ctx.human.requestAnswer(turn.conversationId, req)) }
-      : {}),
-    ...(ctx.agent.tools ?? {}),
+const ALL_BUILTIN_TOOL_NAMES = [
+  "read-file",
+  "write-file",
+  "edit-file",
+  "delete-file",
+  "move-file",
+  "list-dir",
+  "glob",
+  "grep",
+  "update-plan",
+] as const;
+
+export interface SubagentAssemblyOptions {
+  subagentLink?: SubagentLink;
+  subagentRole?: SubagentDefinition;
+  derivedData?: DerivedDataCollector;
+}
+
+function resolveSubagentHitl(
+  ctx: RuntimeContext,
+  subagentLink: SubagentLink,
+  role: SubagentDefinition | undefined,
+): SubagentHitlPolicy {
+  const staticRole = ctx.agent.subagents?.find((def) => def.name === subagentLink.agentName);
+  const cachedMeta = ctx.subagents.getRole(subagentLink.childConversationId);
+  return role?.hitl ?? staticRole?.hitl ?? cachedMeta?.hitl ?? "bubble";
+}
+
+function selectRehydratedSubagents(links: readonly SubagentLink[]): RehydratedSubagent[] {
+  const active = links.filter((link) => isActiveSubagentStatus(link.status));
+  const terminal = links
+    .filter((link) => isTerminalSubagentStatus(link.status))
+    .sort((a, b) => (b.settledAt ?? b.createdAt) - (a.settledAt ?? a.createdAt));
+  return [...active, ...terminal].slice(0, MAX_REHYDRATED_SUBAGENTS).map((link) => ({
+    agentId: link.childConversationId,
+    agentName: link.agentName,
+    status: link.status,
+  }));
+}
+
+function wrapAutoDenyApproval(policy: ApprovalPolicy | undefined): ApprovalPolicy {
+  // 缺省与字面量 `review`/`review-once` 会被 core 直接判成 no-arbiter deny，转成回调才能统一走 onReview 返回指导文案。
+  if (policy === undefined || policy === "review" || policy === "review-once") {
+    return () => "review";
+  }
+  return policy;
+}
+
+function buildSubagentContext(ctx: RuntimeContext, subagentLink: SubagentLink | undefined): SubagentContext | undefined {
+  if (subagentLink === undefined) {return undefined;}
+  const staticRole = ctx.agent.subagents?.find((def) => def.name === subagentLink.agentName);
+  const cachedMeta = ctx.subagents.getRole(subagentLink.childConversationId);
+  const parentFs = ctx.subagents.getParentFs(subagentLink.parentConversationId);
+  return {
+    parentConversationId: subagentLink.parentConversationId,
+    rootConversationId: subagentLink.rootConversationId,
+    agentName: subagentLink.agentName,
+    depth: subagentLink.depth,
+    workspaceMode: staticRole?.workspaceMode ?? cachedMeta?.workspaceMode ?? "inherit",
+    hitl: resolveSubagentHitl(ctx, subagentLink, staticRole),
+    ...(parentFs !== undefined ? { parentFs } : {}),
+  };
+}
+
+function resolveSubagentAssembly(
+  ctx: RuntimeContext,
+  turn: ActiveTurn,
+  preparation: TurnPreparation,
+  opts: SubagentAssemblyOptions,
+): {
+  allSubagents: SubagentDefinition[];
+  limits: AgentDefinition["subagentLimits"];
+  depth: number;
+  maxDepth: number;
+  maxConcurrent: number;
+  rootConversationId: string;
+  role: SubagentDefinition | undefined;
+  disallowed: ReadonlySet<string>;
+  hasSubagents: boolean;
+  hasSubagentStore: boolean;
+  canSpawnSubagents: boolean;
+  disableBuiltIn: boolean;
+} {
+  const allSubagents = preparation.subagents ?? ctx.agent.subagents ?? [];
+  const limits = preparation.subagentLimits ?? ctx.agent.subagentLimits;
+  const depth = opts.subagentLink?.depth ?? 0;
+  const maxDepth = limits?.maxDepth ?? DEFAULT_SUBAGENT_MAX_DEPTH;
+  const maxConcurrent = limits?.maxConcurrent ?? DEFAULT_SUBAGENT_MAX_CONCURRENT;
+  const rootConversationId = opts.subagentLink?.rootConversationId ?? turn.conversationId;
+  const role =
+    opts.subagentRole ??
+    (opts.subagentLink === undefined ? undefined : allSubagents.find((def) => def.name === opts.subagentLink?.agentName));
+  const disallowed = new Set(role?.disallowedTools ?? []);
+  const hasSubagents = allSubagents.length > 0;
+  const hasSubagentStore = ctx.persistence.subagents !== undefined;
+  const canSpawnSubagents =
+    hasSubagents && hasSubagentStore && depth < maxDepth && (depth === 0 || role?.canSpawnAgents === true);
+  const disableBuiltIn = hasSubagents && hasSubagentStore;
+  return {
+    allSubagents,
+    limits,
+    depth,
+    maxDepth,
+    maxConcurrent,
+    rootConversationId,
+    role,
+    disallowed,
+    hasSubagents,
+    hasSubagentStore,
+    canSpawnSubagents,
+    disableBuiltIn,
+  };
+}
+
+function resolveRoleBuiltinTools(
+  role: SubagentDefinition | undefined,
+  parentBuiltinTools: AgentDefinition["builtinTools"],
+  disallowed: ReadonlySet<string>,
+): AgentDefinition["builtinTools"] {
+  if (role === undefined) {return parentBuiltinTools;}
+  if (role.builtinTools === false) {return false;}
+  if (role.builtinTools !== undefined) {
+    return role.builtinTools.filter((name) => !disallowed.has(name));
+  }
+  if (disallowed.size === 0) {return parentBuiltinTools;}
+  if (parentBuiltinTools === false) {return false;}
+  const base = parentBuiltinTools ?? ALL_BUILTIN_TOOL_NAMES;
+  return base.filter((name) => !disallowed.has(name));
+}
+
+function applySettledSubagentRefs(
+  revised: RunkoUIMessage,
+  settledGroups: readonly { callId: string; links: SubagentLink[] }[],
+): RunkoUIMessage {
+  const parts = [...revised.parts];
+  let metadata: RunkoMessageMetadata | undefined = revised.metadata !== undefined ? { ...revised.metadata } : undefined;
+  for (const group of settledGroups) {
+    for (const link of group.links) {
+      const existingIndex = parts.findIndex(
+        (part) => part.type === "data-subagent-ref" && "id" in part && part.id === link.childConversationId,
+      );
+      const existing = existingIndex === -1 ? undefined : parts[existingIndex];
+      const wasTerminal =
+        existing !== undefined &&
+        existing.type === "data-subagent-ref" &&
+        isTerminalSubagentStatus(existing.data.status);
+      const durationMs = link.settledAt !== undefined ? Math.max(0, link.settledAt - link.createdAt) : undefined;
+      const refData: SubagentRefData = {
+        callId: group.callId,
+        childConversationId: link.childConversationId,
+        agentName: link.agentName,
+        status: link.status,
+        ...(durationMs !== undefined ? { durationMs } : {}),
+        ...(link.usage !== undefined ? { usage: link.usage } : {}),
+      };
+      const refPart = { type: "data-subagent-ref" as const, id: link.childConversationId, data: refData };
+      if (existingIndex === -1) {parts.push(refPart);}
+      else {parts[existingIndex] = refPart;}
+
+      if (!wasTerminal && isTerminalSubagentStatus(link.status) && link.usage !== undefined) {
+        const nextSubagentUsage = mergeUsage(metadata?.subagentUsage, link.usage);
+        if (nextSubagentUsage !== undefined) {
+          metadata = { ...(metadata ?? {}), subagentUsage: nextSubagentUsage };
+        }
+      }
+    }
+  }
+  return {
+    ...revised,
+    parts,
+    ...(metadata !== undefined ? { metadata } : {}),
+  };
+}
+
+/** `agent` 定义 + 这一轮的覆盖项（模型/指令/skills/工具/压缩配置/子代理五件套）。 */
+export function buildAgentDefinition(
+  ctx: RuntimeContext,
+  turn: ActiveTurn,
+  preparation: TurnPreparation,
+  subagentOpts: SubagentAssemblyOptions = {},
+): AgentDefinition {
+  const resolved = resolveSubagentAssembly(ctx, turn, preparation, subagentOpts);
+  const { role, disallowed } = resolved;
+  const subagentLink = subagentOpts.subagentLink;
+  const subagentStore = ctx.persistence.subagents;
+  const effectiveHitl = subagentLink !== undefined ? resolveSubagentHitl(ctx, subagentLink, role) : undefined;
+  const subagentTools: Record<string, Tool> =
+    resolved.canSpawnSubagents && subagentStore !== undefined
+      ? createSubagentToolSuite({
+          ctx,
+          turn,
+          store: subagentStore,
+          subagents: resolved.allSubagents,
+          depth: resolved.depth,
+          maxDepth: resolved.maxDepth,
+          maxConcurrent: resolved.maxConcurrent,
+          rootConversationId: resolved.rootConversationId,
+          derivedData: subagentOpts.derivedData ?? createDerivedDataCollector(),
+          enqueueChild: ctx.enqueueChild,
+        })
+      : {};
+
+  const askUserTool =
+    !ctx.askUser || effectiveHitl === "auto-deny"
+      ? undefined
+      : effectiveHitl === "escalate" && subagentLink !== undefined && subagentStore !== undefined
+        ? createEscalateAskUserTool(async (req): Promise<EscalateAskUserResult> => {
+            if (turn.aborted) {
+              return { kind: "unavailable", message: ASK_USER_TIMEOUT_MESSAGE };
+            }
+            const requestedAt = Date.now();
+            const recorded = await ctx.persistence.decisions.record({
+              conversationId: turn.conversationId,
+              toolCallId: req.callId,
+              kind: "question",
+              toolName: "ask-user",
+              payload: req.question,
+              requestedAt,
+            });
+            if (!recorded.ok) {
+              return {
+                kind: "unavailable",
+                message:
+                  "Could not escalate this question to the parent agent because the pending decision record could not be saved. " +
+                  "Proceed with your best judgment.",
+              };
+            }
+            if (turn.aborted) {
+              await ctx.persistence.decisions
+                .settle(turn.conversationId, req.callId, { outcome: "timeout", decidedAt: Date.now() })
+                .catch(() => undefined);
+              return { kind: "unavailable", message: ASK_USER_TIMEOUT_MESSAGE };
+            }
+            const escalation = {
+              childCallId: req.callId,
+              question: req.question,
+              ...(req.options !== undefined ? { options: req.options } : {}),
+              requestedAt,
+            };
+            const updated = await ctx.subagents.markChildAwaitingParent(turn, subagentLink, escalation);
+            if (!updated) {
+              await ctx.persistence.decisions
+                .settle(turn.conversationId, req.callId, { outcome: "timeout", decidedAt: Date.now() })
+                .catch(() => undefined);
+              return {
+                kind: "unavailable",
+                message:
+                  "Could not escalate this question to the parent agent because the subagent link no longer exists. " +
+                  "Proceed with your best judgment.",
+              };
+            }
+            return { kind: "suspended", reason: "awaiting-parent" };
+          })
+        : createAskUserTool((req) => ctx.human.requestAnswer(turn.conversationId, req));
+
+  // 顺序即优先级：内置 `ask-user` 与完整档五件套垫底，角色/agent 工具覆盖，本轮 `preparation.tools` 最高。
+  const baseRoleTools = role?.tools ?? ctx.agent.tools ?? {};
+  const mergedTools: Record<string, Tool> = {
+    ...(askUserTool !== undefined ? { "ask-user": askUserTool } : {}),
+    ...subagentTools,
+    ...baseRoleTools,
     ...(preparation.tools ?? {}),
   };
+  const tools: Record<string, Tool> = {};
+  for (const [name, tool] of Object.entries(mergedTools)) {
+    if (disallowed.has(name)) {continue;}
+    if (effectiveHitl === "auto-deny" && name === "ask-user") {continue;}
+    // 子会话能否派生由 `canSpawnSubagents` 决定，不直接继承父的 `spawn-agent`。
+    if (role !== undefined && !resolved.canSpawnSubagents && name === "spawn-agent") {continue;}
+    tools[name] = tool;
+  }
+
+  const builtinTools = resolveRoleBuiltinTools(role, ctx.agent.builtinTools, disallowed);
+  const skills = disallowed.has("load-skill") ? undefined : (preparation.skills ?? role?.skills ?? ctx.agent.skills);
+  const model = preparation.model ?? role?.model ?? ctx.agent.model;
+  const instructions = preparation.instructions ?? role?.instructions ?? ctx.agent.instructions;
+  const maxTurnsPerRun = role !== undefined ? (role.maxTurnsPerRun ?? DEFAULT_SUBAGENT_MAX_TURNS) : ctx.agent.maxTurnsPerRun;
+  const maxContextTokens = role?.maxContextTokens ?? ctx.agent.maxContextTokens;
+  const { subagents: _ignoredSubagents, ...baseAgent } = ctx.agent;
+
   return {
-    ...ctx.agent,
-    ...(preparation.model !== undefined ? { model: preparation.model } : {}),
-    ...(preparation.instructions !== undefined ? { instructions: preparation.instructions } : {}),
-    ...(preparation.skills !== undefined ? { skills: preparation.skills } : {}),
+    ...baseAgent,
+    model,
+    ...(instructions !== undefined ? { instructions } : {}),
+    ...(builtinTools !== undefined ? { builtinTools } : {}),
+    ...(skills !== undefined ? { skills } : {}),
+    ...(maxTurnsPerRun !== undefined ? { maxTurnsPerRun } : {}),
+    ...(maxContextTokens !== undefined ? { maxContextTokens } : {}),
     ...(preparation.compaction !== undefined ? { compaction: preparation.compaction } : {}),
+    ...(resolved.hasSubagents && !resolved.disableBuiltIn ? { subagents: resolved.allSubagents } : {}),
+    ...(resolved.limits !== undefined ? { subagentLimits: resolved.limits } : {}),
     tools,
   };
 }
@@ -782,16 +1142,41 @@ export function buildSessionOptions(
   turn: ActiveTurn,
   preparation: TurnPreparation,
   resume: SessionState,
+  subagentOpts: SubagentAssemblyOptions = {},
 ): SessionOptions {
+  const resolved = resolveSubagentAssembly(ctx, turn, preparation, subagentOpts);
+  const effectiveHitl =
+    subagentOpts.subagentLink !== undefined
+      ? resolveSubagentHitl(ctx, subagentOpts.subagentLink, resolved.role)
+      : undefined;
   // [人审通道](../../../../docs/terms.md)恒由框架自己接——宿主不该另开一条（那会变成
-  // 两份互相打架的挂起状态）。宿主能配的只有**分类器**（要不要人），见 `prepare.ts`。
-  const onReview: ApprovalReviewer = (request) =>
-    ctx.human.requestReview(turn.conversationId, {
-      callId: request.ctx.callId,
-      toolName: request.toolName,
-      input: request.input,
-    });
-  const onApproval: ApprovalPolicy | undefined = preparation.onApproval;
+  // 两份互相打架的挂起状态）。`auto-deny` 子代理在此直接拒绝，不写 pending 裁决行。
+  const onReview: ApprovalReviewer =
+    effectiveHitl === "auto-deny"
+      ? () => Promise.resolve({ behavior: "deny", message: AUTO_DENY_MESSAGE })
+      : (request) =>
+          ctx.human.requestReview(turn.conversationId, {
+            callId: request.ctx.callId,
+            toolName: request.toolName,
+            input: request.input,
+          });
+  const onApproval: ApprovalPolicy | undefined =
+    effectiveHitl === "auto-deny" ? wrapAutoDenyApproval(preparation.onApproval) : preparation.onApproval;
+  const subagentStore = ctx.persistence.subagents;
+  const listActiveSubagents =
+    subagentStore !== undefined
+      ? async (): Promise<RehydratedSubagent[]> =>
+          selectRehydratedSubagents(await subagentStore.listByParent(turn.conversationId))
+      : undefined;
+  const availableBlock = resolved.canSpawnSubagents ? buildAvailableSubagentsBlock(resolved.allSubagents) : undefined;
+  const appendParts: string[] = [];
+  if (preparation.instructionsAppend !== undefined && preparation.instructionsAppend.length > 0) {
+    appendParts.push(preparation.instructionsAppend);
+  }
+  if (availableBlock !== undefined) {
+    appendParts.push(availableBlock);
+  }
+  const instructionsAppend = appendParts.length > 0 ? appendParts.join("\n\n") : undefined;
 
   return {
     ...(preparation.workspace !== undefined
@@ -801,11 +1186,16 @@ export function buildSessionOptions(
           ...(preparation.exec !== undefined ? { exec: preparation.exec } : {}),
         }),
     resume,
+    ...(subagentOpts.derivedData !== undefined ? { derivedData: subagentOpts.derivedData } : {}),
     ...(onApproval !== undefined ? { onApproval } : {}),
     onReview,
-    ...(preparation.instructionsAppend !== undefined ? { instructions: { append: preparation.instructionsAppend } } : {}),
+    ...(instructionsAppend !== undefined ? { instructions: { append: instructionsAppend } } : {}),
     ...(preparation.telemetry !== undefined ? { telemetry: preparation.telemetry } : {}),
     ...(ctx.toolTimeoutMs !== undefined ? { toolTimeoutMs: ctx.toolTimeoutMs } : {}),
+    ...(resolved.disableBuiltIn ? { disableBuiltInSubagentTool: true } : {}),
+    ...(resolved.depth > 0 ? { subagentDepth: resolved.depth } : {}),
+    ...(resolved.depth > 0 ? { rootConversationId: resolved.rootConversationId } : {}),
+    ...(listActiveSubagents !== undefined ? { listActiveSubagents } : {}),
     onCompactionEvent: (event) => {
       forwardCompactionEvent(ctx, turn.conversationId, event);
     },

@@ -3,5 +3,6 @@ declare namespace Cloudflare {
   interface Env {
     BARE: DurableObjectNamespace<import("./worker.js").BareObject>;
     AGENT: DurableObjectNamespace<import("./worker.js").AgentObject>;
+    SUBAGENT: DurableObjectNamespace<import("./worker.js").SubagentObject>;
   }
 }

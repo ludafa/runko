@@ -9,7 +9,6 @@
  * 框架**不碰 HTTP**：`subscribe` 给的是中立的 `AsyncIterable`，序列化成 SSE / WebSocket
  * 是[接入层](../../../docs/terms.md)的事。
  */
-import { pendingCallIds } from "@runko/core";
 import type { AgentDefinition, RunkoUIMessage } from "@runko/core";
 
 import type { Arbitration } from "./arbitration.js";
@@ -19,7 +18,7 @@ import { inProcessStream } from "./builtin/in-process-stream.js";
 import { memoryPersistence } from "./builtin/memory-persistence.js";
 import type { Logger } from "./logger.js";
 import { describeError, noopLogger } from "./logger.js";
-import type { Persistence } from "./persistence.js";
+import type { Persistence, SubagentLink } from "./persistence.js";
 import type { TurnPreparer } from "./prepare.js";
 import type { RuntimeContext, RuntimeHooks, SteerPolicy } from "./runtime/context.js";
 import { durationToMs } from "./runtime/duration.js";
@@ -27,7 +26,13 @@ import type { Duration } from "./runtime/duration.js";
 import { markAwaitingTakeover, pickTakeoverTarget, requestTakeover } from "./runtime/handover.js";
 import type { HandoverContext } from "./runtime/handover.js";
 import { HumanBridge } from "./runtime/human.js";
-import { appendInterruptedMarker, needsContinuation, pendingCallIdsAtLedgerEnd, readLedgerEnd } from "./runtime/interrupted-marker.js";
+import {
+  appendInterruptedMarker,
+  listPendingCalls,
+  needsContinuation,
+  pendingCallIdsAtLedgerEnd,
+  readLedgerEnd,
+} from "./runtime/interrupted-marker.js";
 import { settleOrphanedDecisionsSafely } from "./runtime/orphaned-decisions.js";
 import type { SubmittedDecision } from "./runtime/human.js";
 import { runCompact } from "./runtime/compact.js";
@@ -38,6 +43,13 @@ import type { ActiveTurn } from "./runtime/registry.js";
 import { ABORT_DENY_MESSAGE, ABORT_REASON_SHUTDOWN, ABORT_REASON_USER } from "./runtime/reasons.js";
 import { defaultSessionFactory } from "./runtime/session-factory.js";
 import type { SessionFactory } from "./runtime/session-factory.js";
+import {
+  createLocalSubagentDispatcher,
+  isSubagentCallReady,
+  readPendingSubagentLinks,
+  SubagentBridge,
+} from "./runtime/subagent-bridge.js";
+import type { SubagentDispatcher } from "./runtime/subagent-bridge.js";
 import type { StreamFanout } from "./stream.js";
 import type {
   CompactOutcome,
@@ -177,6 +189,8 @@ export interface AgentRuntimeOptions {
     /** 一次最多推几份对话，缺省 50。 */
     batch?: number;
   };
+  /** 可选子代理派发器；缺省为强制同节点亲和的内置本地派发器（供 Cloudflare DO / Vercel 注入替换）。 */
+  subagentDispatcher?: SubagentDispatcher;
 }
 
 export interface SubscribeOptions {
@@ -274,6 +288,10 @@ export interface AgentRuntime {
    * 当在场——半夜挂着页面的浏览器会让会话永远不挂起。
    */
   reportPresence(conversationId: string): void;
+  /** 查询指定父会话派生的全部子代理关联（未配置 `persistence.subagents` 时返回空数组）。 */
+  listSubagents(conversationId: string): Promise<SubagentLink[]>;
+  /** 供 Durable Object / Vercel 等外部宿主在子会话收尾后回调唤醒父会话。 */
+  notifySubagentSettled(parentConversationId: string, childConversationId: string): Promise<void>;
 }
 
 /**
@@ -303,8 +321,10 @@ function resolveMemoryWindows(options: AgentRuntimeOptions, logger: Logger): { a
 }
 
 export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
-  // `runShutdown` 在下面的闭包里定义，这里只是为了让 `shutdown()` 能提前引用它。
+  // `runShutdown` / `abortConversation` 在下面的闭包里定义，这里只是为了让回调提前引用它们。
   let runShutdown: (graceMs: number) => Promise<ShutdownResult> = () => Promise.reject(new Error("runtime not initialised"));
+  let abortConversation: (conversationId: string, reason?: string) => Promise<boolean> = () =>
+    Promise.reject(new Error("runtime not initialised"));
   const logger = options.logger ?? noopLogger;
   const persistence = options.persistence ?? memoryPersistence();
   const stream = options.stream ?? inProcessStream();
@@ -346,6 +366,18 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     }
   };
 
+  const memoryWindowMs = durationToMs(options.suspend?.memoryWindow ?? DEFAULT_MEMORY_WINDOW, "suspend.memoryWindow");
+  // `ctx` 与 `subagents` 相互引用（通知回调与默认派发器），在下方闭包中完成装配。
+  let subagentDispatcher: SubagentDispatcher;
+  const subagents = new SubagentBridge({
+    persistence,
+    stream,
+    logger,
+    memoryWindowMs,
+    getDispatcher: () => subagentDispatcher,
+    advanceParent: (parentConversationId) => advance(ctx, parentConversationId),
+  });
+
   const extendOnPresence = (options.suspend?.onPresence ?? "extend") === "extend";
   const human = new HumanBridge({
     registry,
@@ -354,6 +386,10 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     logger,
     ...(hooks.onApprovalPending !== undefined ? { onApprovalPending: hooks.onApprovalPending } : {}),
     ...(hooks.onQuestionPending !== undefined ? { onQuestionPending: hooks.onQuestionPending } : {}),
+    onSubagentAwaitingHuman: (turn, link, text) => {
+      subagents.markChildAwaitingHuman(turn, link, text);
+    },
+    onSubagentResumed: (turn, link, text) => subagents.markChildRunning(turn, link, text),
   });
 
   const ctx: RuntimeContext = {
@@ -377,7 +413,32 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     isShuttingDown: () => shuttingDown,
     toolTimeoutMs,
     handover,
+    subagents,
+    get subagentDispatcher() {
+      return subagentDispatcher;
+    },
+    memoryWindowMs,
+    enqueueChild: (conversationId, input) => enqueueInput(ctx, conversationId, input),
+    advanceChild: (conversationId) => advance(ctx, conversationId),
   };
+
+  subagentDispatcher =
+    options.subagentDispatcher ??
+    createLocalSubagentDispatcher({
+      enqueue: (conversationId, input) => enqueueInput(ctx, conversationId, input),
+      advance: (conversationId) => advance(ctx, conversationId),
+      abort: (conversationId, reason) => abortConversation(conversationId, reason),
+      persistence,
+      logger,
+      publishProgress: (parentConversationId, data) => {
+        subagents.publishProgress(parentConversationId, data);
+      },
+      onChildStopped: (childConversationId) => {
+        subagents.releaseParentFsForChild(childConversationId);
+        subagents.forgetRole(childConversationId);
+        subagents.wakeWaiters(childConversationId);
+      },
+    });
 
   /**
    * 停止一轮的**四步，顺序都是硬要求**：
@@ -399,6 +460,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
       pendingQuestions: turn.pendingQuestions.size,
     });
     await human.settleAllPending(turn, ABORT_DENY_MESSAGE);
+    subagents.cancelPendingWaits(turn);
     turn.abortController.abort(new Error(reason));
   }
 
@@ -440,13 +502,19 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
 
     let aborted = 0;
     for (const turn of snapshot) {
-      // **先判定、再动它**：`suspendTurn` 会清空等人项，判定写在它后面就永远判不到「在等人」。
-      const waiting = turn.pendingReviews.size + turn.pendingQuestions.size > 0;
+      // **先判定、再动它**：`suspendTurn` 会清空等待项，判定写在它后面就永远判不到「在等待」。
+      const waitingHuman = turn.pendingReviews.size + turn.pendingQuestions.size > 0;
+      const waitingSubagent = turn.pendingSubagentWaits.size > 0;
       // 用户已经按了停止：让它照停止收尾，别交出去——交出去的话接手节点会把用户取消的事再做一遍。
       if (turn.aborted) {continue;}
-      // 等人的与干活的都标成「这一轮要挂起」：干活的那一轮若正好请求人审，也就地挂起、不再开窗口。
-      human.suspendTurn(turn, "handover");
-      if (waiting) {continue;}
+      if (waitingHuman || !waitingSubagent) {
+        human.suspendTurn(turn, "handover");
+        subagents.suspendTurn(turn, waitingSubagent ? "awaiting-subagent" : "handover");
+      } else {
+        subagents.suspendTurn(turn, "awaiting-subagent");
+        human.suspendTurn(turn, "handover");
+      }
+      if (waitingHuman || waitingSubagent) {continue;}
       if (canHandOver) {
         turn.handoverController.abort(new Error("handover"));
       } else {
@@ -793,26 +861,48 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
   async function hasUnpushedWork(conversationId: string): Promise<boolean> {
     const tail = await readLedgerEnd(persistence, conversationId);
     if (needsContinuation(tail)) {return true;}
-    const pending = pendingCallIds(tail);
-    for (const callId of pending) {
-      if ((await persistence.tails?.get(conversationId, callId)) !== undefined) {return true;}
+    const pendingCalls = listPendingCalls(tail);
+    for (const call of pendingCalls) {
+      if ((await persistence.tails?.get(conversationId, call.callId)) !== undefined) {return true;}
     }
-    if (pending.length > 0) {return false;}
+    if (persistence.subagents !== undefined) {
+      for (const call of pendingCalls) {
+        if (!call.isSubagentWait) {continue;}
+        const read = await readPendingSubagentLinks(persistence.subagents, conversationId, call);
+        if ((read.kind === "ok" && isSubagentCallReady(read.links)) || read.kind === "missing") {return true;}
+      }
+    }
+    if (pendingCalls.length > 0) {return false;}
     return (await persistence.queue.list(conversationId)).length > 0;
   }
 
   /**
-   * 这一轮还没完、但此刻没人持有：[工具收尾](../../../docs/terms.md)还在某个[节点下线](../../../docs/terms.md)的节点上跑，或者交权之后还没有
-   * 节点接着跑。
+   * 这一轮还没完、但此刻没人持有：[工具收尾](../../../docs/terms.md)还在旧节点上跑、交权之后还没有
+   * 节点接着跑，或者正在等待活跃[子会话](../../../docs/terms.md)完结（不断流、不误报等待人工）。
    */
   async function parkedWork(conversationId: string): Promise<boolean> {
     const tail = await readLedgerEnd(persistence, conversationId);
     if (needsContinuation(tail)) {return true;}
+    const pendingCalls = listPendingCalls(tail);
     const tails = persistence.tails;
-    if (tails === undefined) {return false;}
-    for (const callId of pendingCallIds(tail)) {
-      const record = await tails.get(conversationId, callId);
-      if (record !== undefined && record.outcome === undefined && Date.now() < record.deadline) {return true;}
+    if (tails !== undefined) {
+      for (const call of pendingCalls) {
+        const record = await tails.get(conversationId, call.callId);
+        if (record !== undefined && record.outcome === undefined && Date.now() < record.deadline) {return true;}
+      }
+    }
+    const subagentStore = persistence.subagents;
+    if (subagentStore !== undefined) {
+      for (const call of pendingCalls) {
+        if (!call.isSubagentWait) {continue;}
+        const read = await readPendingSubagentLinks(subagentStore, conversationId, call);
+        if (
+          read.kind === "ok" &&
+          read.links.some((link) => link.status === "running" || link.status === "awaiting-human")
+        ) {
+          return true;
+        }
+      }
     }
     return false;
   }
@@ -865,6 +955,37 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
     return true;
   }
 
+  abortConversation = async (conversationId, reason = ABORT_REASON_USER) => {
+    const turn = registry.get(conversationId);
+    // 判定「有没有轮在跑」必须在清队列**之前**：没有轮在跑时清队列会把一次误点变成
+    // 一次丢消息（队列本来要等下一次轮收尾才发）。本地没有轮时仍检查工具收尾与活跃子会话。
+    if (turn === undefined) {
+      const stoppedTail = await requestTailStop(conversationId);
+      const stoppedChildren = await subagents.stopChildren(conversationId, reason);
+      if (!stoppedTail && stoppedChildren > 0) {
+        const queue = await persistence.queue.clear(conversationId);
+        publishQueue(ctx, conversationId, queue);
+      }
+      return stoppedTail || stoppedChildren > 0;
+    }
+
+    // 清队列必须在 abort **之前**：这一轮收尾时会自动[出队](../../../docs/terms.md)起下一轮，
+    // 先 abort 再清存在真实竞态——abort 解开挂起的审批后这一轮可能立刻收尾，队首那条
+    // 就被发出去了，而用户刚按的是「停止」。先清后 abort 则结构上不可能。
+    const queue = await persistence.queue.clear(conversationId);
+    publishQueue(ctx, conversationId, queue);
+
+    // 清队列这一趟对真库要走网络往返，期间那一轮可能已经收尾、位子被下一轮顶替。
+    // 不重新确认就 `abortTurn(旧 turn)`：什么都没停，却返回 `true`——用户看到
+    // 「已停止」，实际有一轮在跑。取当下的那一个才是用户按下停止时的意图。
+    const current = registry.get(conversationId);
+    if (current !== undefined) {
+      await abortTurn(current, reason);
+    }
+    const stoppedChildren = await subagents.stopChildren(conversationId, reason);
+    return current !== undefined || stoppedChildren > 0;
+  };
+
   return {
     enqueue(conversationId, input, opts) {
       return enqueueInput(ctx, conversationId, input, opts);
@@ -895,27 +1016,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
       });
     },
 
-    async abort(conversationId, reason = ABORT_REASON_USER) {
-      const turn = registry.get(conversationId);
-      // 判定「有没有轮在跑」必须在清队列**之前**：没有轮在跑时清队列会把一次误点变成
-      // 一次丢消息（队列本来要等下一次轮收尾才发）。本地没有轮，但有工具正在别的节点上收尾的，
-      // 停的是那个工具。
-      if (turn === undefined) {return await requestTailStop(conversationId);}
-
-      // 清队列必须在 abort **之前**：这一轮收尾时会自动[出队](../../../docs/terms.md)起下一轮，
-      // 先 abort 再清存在真实竞态——abort 解开挂起的审批后这一轮可能立刻收尾，队首那条
-      // 就被发出去了，而用户刚按的是「停止」。先清后 abort 则结构上不可能。
-      const queue = await persistence.queue.clear(conversationId);
-      publishQueue(ctx, conversationId, queue);
-
-      // 清队列这一趟对真库要走网络往返，期间那一轮可能已经收尾、位子被下一轮顶替。
-      // 不重新确认就 `abortTurn(旧 turn)`：什么都没停，却返回 `true`——用户看到
-      // 「已停止」，实际有一轮在跑。取当下的那一个才是用户按下停止时的意图。
-      const current = registry.get(conversationId);
-      if (current === undefined) {return false;}
-
-      await abortTurn(current, reason);
-      return true;
+    abort(conversationId, reason = ABORT_REASON_USER) {
+      return abortConversation(conversationId, reason);
     },
 
     compact(conversationId, opts) {
@@ -992,6 +1094,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             seedSeq: () => persistence.ledger.maxSeq(conversationId),
           });
           if (!acquired.ok) {continue;}
+          let recoveredSubagent = false;
           try {
             // 裁决表那一半：崩掉的那一轮要是正在内存里等人，那一行再也不会有人结清了。
             // 挂起中（账本末尾有悬空调用）的行不动——那是在等人回来，不是孤儿。失败不能挡住下面补标记。
@@ -1000,15 +1103,19 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
             const marker = await appendInterruptedMarker(persistence, acquired.grant, ABORT_REASON_SHUTDOWN);
             if (marker.written) {
               recovered += 1;
+              recoveredSubagent = true;
               logger.info(LOG_SCOPE, "recovered orphaned turn", { conversationId, seq: marker.seq, orphanedDecisions: orphans });
-            } else if (marker.reason === "awaiting_human") {
-              // 崩掉的是一次没做完的恢复：账本没动过，答案还在裁决表里。
+            } else if (marker.reason === "awaiting_human" || marker.reason === "awaiting_subagent") {
+              // 崩掉的是一次没做完的恢复：账本没动过，答案或子代理终态仍在库里。
               interruptedResumes.push(conversationId);
             }
           } finally {
             // 放在 finally 里：`nextSeq`/`append` 抛错时也要还回去，否则这个会话的
             // 归属被一个已经没人管的 grant 永久占着，此后再也起不了轮。
             await acquired.grant.release();
+          }
+          if (recoveredSubagent) {
+            await subagents.onChildOrphanRecovered(conversationId, ABORT_REASON_SHUTDOWN);
           }
           // 崩掉的那一轮身后还排着消息：打上[待接手](../../../docs/terms.md)标记，`start()` 的回捞会把它们推起来——
           // 否则要等用户再发一条（定时回捞只认这个标记，不看队列是否为空）。
@@ -1099,6 +1206,15 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
 
     reportPresence(conversationId) {
       if (extendOnPresence) {human.reportPresence(conversationId);}
+    },
+
+    async listSubagents(conversationId) {
+      if (persistence.subagents === undefined) {return [];}
+      return await persistence.subagents.listByParent(conversationId);
+    },
+
+    async notifySubagentSettled(parentConversationId, childConversationId) {
+      await subagents.onExternalSettled(parentConversationId, childConversationId);
     },
   };
 }

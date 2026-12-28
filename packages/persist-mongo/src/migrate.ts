@@ -16,6 +16,7 @@ import {
   LEASES_COLLECTION,
   LEDGER_COLLECTION,
   QUEUE_COLLECTION,
+  SUBAGENT_LINKS_COLLECTION,
   TAILS_COLLECTION,
 } from "./collections.js";
 import { isIndexConflict } from "./errors.js";
@@ -92,6 +93,20 @@ export async function migrate(db: Db): Promise<void> {
     ensureIndex(db, TAILS_COLLECTION, { conversationId: 1, toolCallId: 1 }, {
       unique: true,
       name: "agent_tool_tails_conversation_call",
+    }),
+    // [子代理](../../../docs/terms.md)父子会话关联：唯一键加三条热查询复合索引。
+    ensureIndex(db, SUBAGENT_LINKS_COLLECTION, { childConversationId: 1 }, {
+      unique: true,
+      name: "agent_subagent_links_child",
+    }),
+    ensureIndex(db, SUBAGENT_LINKS_COLLECTION, { parentConversationId: 1, parentCallId: 1 }, {
+      name: "agent_subagent_links_parent_call",
+    }),
+    ensureIndex(db, SUBAGENT_LINKS_COLLECTION, { parentConversationId: 1, createdAt: 1 }, {
+      name: "agent_subagent_links_parent_created",
+    }),
+    ensureIndex(db, SUBAGENT_LINKS_COLLECTION, { rootConversationId: 1, status: 1 }, {
+      name: "agent_subagent_links_root_status",
     }),
     // [节点登记表](../../../docs/terms.md)：不额外建索引。`_id` 就是节点地址，白送唯一
     // 索引；候选查询扫的是这张表的**全部**行（节点数通常是个位数到几十，用不上索引）。

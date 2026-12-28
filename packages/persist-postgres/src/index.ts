@@ -14,7 +14,7 @@
  * ```
  *
  * **已经在用 Kysely 了？** 别用这个包——直接装 `@runko/persist-kysely`，把你自己的
- * 实例给它，runko 的七张表和你的表就在同一个实例、同一套迁移之下。
+ * 实例给它，runko 的八张表和你的表就在同一个实例、同一套迁移之下。
  */
 import type { Arbitration, NodeRegistry, Persistence } from "@runko/agent";
 import type { LeaseArbitrationOptions, NodeRegistryOptions, RunkoDatabase } from "@runko/persist-kysely";
@@ -29,8 +29,14 @@ export type {
   LedgerTable,
   RunkoDatabase,
   QueueTable,
+  SubagentLinksTable,
 } from "@runko/persist-kysely";
-export { DECISIONS_TABLE, LEDGER_TABLE, QUEUE_TABLE } from "@runko/persist-kysely";
+export {
+  DECISIONS_TABLE,
+  LEDGER_TABLE,
+  QUEUE_TABLE,
+  SUBAGENT_LINKS_TABLE,
+} from "@runko/persist-kysely";
 export { DEFAULT_HEARTBEAT_MS, DEFAULT_TAKEOVER_MS } from "@runko/persist-kysely";
 
 /** 驱动 → Kysely。本包唯一做的事。 */

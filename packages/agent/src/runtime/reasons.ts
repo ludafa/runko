@@ -22,6 +22,11 @@ export const UNRECORDED_DENY_MESSAGE =
 /** 一轮被停止时，挂着的人审就地按拒绝结掉（abort 信号对一个普通的 `await` 无效）。 */
 export const ABORT_DENY_MESSAGE = "The turn was stopped before this approval was decided.";
 
+/** `auto-deny` 子代理命中需人工审批调用时的自动拒绝文案。 */
+export const AUTO_DENY_MESSAGE =
+  'Tool call denied automatically: this background subagent runs with hitl "auto-deny" and cannot wait for human approval. ' +
+  "Choose a safe alternative and report any actions that need confirmation back to the parent agent.";
+
 /**
  * 新持有者接手时，替**上一个**持有者那一轮补的「已停止」理由（租约版才可能走到）。
  * 上一个持有者崩了或卡住了，它自己写不了收尾。
@@ -40,5 +45,7 @@ export const OWNERSHIP_LOST_MESSAGE = "This conversation is now owned by another
  * - `timeout`：[内存窗口](../../../../docs/terms.md)走完了，没人答。
  * - `handover`：[交权](../../../../docs/terms.md)（滚动发布、缩容、`SIGTERM`）时这一轮正在等人。
  * - `immediate`：`suspend.memoryWindow` 配成 `0`，一等人就挂，根本没在内存里等。
+ * - `awaiting-subagent`：父轮在等待一个或多个[子会话](../../../../docs/terms.md)完结或上报，与等人语义解耦。
+ * - `awaiting-parent`：子会话在 `escalate` 模式下上报问题，等待父会话代答。
  */
-export type SuspendReason = "timeout" | "handover" | "immediate";
+export type SuspendReason = "timeout" | "handover" | "immediate" | "awaiting-subagent" | "awaiting-parent";

@@ -123,10 +123,18 @@ export function createCompactionLoopState(): CompactionLoopState {
   };
 }
 
+export interface RehydratedSubagent {
+  agentId: string;
+  agentName: string;
+  status: string;
+}
+
 export interface RehydrateSurface {
   fs: RunkoFS;
   readState?: {
     get(path: string): number | undefined;
     set(path: string, version: number): void;
   };
+  /** 仅在触发上下文压缩时读取活跃及近期可续聊子代理清单。 */
+  listActiveSubagents?: () => Promise<readonly RehydratedSubagent[]> | readonly RehydratedSubagent[];
 }

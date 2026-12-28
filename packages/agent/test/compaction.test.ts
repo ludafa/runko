@@ -454,4 +454,123 @@ describe("@runko/agent compaction", () => {
       "assistant",
     ]);
   });
+
+  it("runtime.compact() 水合活跃与近期终态子代理（活跃优先、总量 <= 20），且普通轮 system prompt 不含动态子代理列表", async () => {
+    const normalSystemPrompts: string[] = [];
+    const model = new MockLanguageModelV4({
+      doStream: async ({ prompt }) => {
+        if (isSummaryPrompt(prompt)) {
+          return { stream: textStream("summary keeps context", 80) };
+        }
+        const systemMsg = prompt.find((msg) => msg.role === "system");
+        normalSystemPrompts.push(systemMsg?.content ?? "");
+        return { stream: textStream("assistant ok", 80) };
+      },
+    });
+    const persistence = memoryPersistence();
+    const subagents = persistence.subagents;
+    if (subagents === undefined) {
+      throw new Error("Expected memoryPersistence() to provide subagents store.");
+    }
+
+    const parentId = "c-subagent-compact";
+    const activeLinks = [
+      { id: "act-1", name: "explorer", status: "running" as const, createdAt: 10 },
+      { id: "act-2", name: "reviewer", status: "awaiting-human" as const, createdAt: 20 },
+      { id: "act-3", name: "planner", status: "awaiting-parent" as const, createdAt: 30 },
+    ];
+    for (const item of activeLinks) {
+      await subagents.create({
+        childConversationId: item.id,
+        parentConversationId: parentId,
+        rootConversationId: parentId,
+        parentCallId: `call-${item.id}`,
+        agentName: item.name,
+        depth: 1,
+        status: item.status,
+        createdAt: item.createdAt,
+      });
+    }
+    for (let i = 1; i <= 22; i += 1) {
+      await subagents.create({
+        childConversationId: `done-${String(i)}`,
+        parentConversationId: parentId,
+        rootConversationId: parentId,
+        parentCallId: `call-done-${String(i)}`,
+        agentName: "worker",
+        depth: 1,
+        status: i % 3 === 0 ? "failed" : i % 2 === 0 ? "aborted" : "completed",
+        createdAt: 100 + i,
+        settledAt: 1000 + i,
+      });
+    }
+
+    const runtime = createAgentRuntime({
+      agent: {
+        model,
+        instructions: "You are a concise assistant.",
+        subagents: [
+          { name: "explorer", description: "Reads files" },
+          { name: "reviewer", description: "Reviews code" },
+          { name: "planner", description: "Plans work" },
+          { name: "worker", description: "Runs tasks" },
+        ],
+      } satisfies AgentDefinition,
+      persistence,
+      prepareTurn: () => ({ compaction: { contextWindow: 100_000, mode: "manual" } }),
+    });
+
+    await runtime.enqueue(parentId, { text: "first turn" });
+    await waitIdle(runtime, parentId);
+
+    // 动态子代理列表变化前后再跑一轮，确认普通轮 system prompt 零前缀缓存破坏
+    await subagents.create({
+      childConversationId: "done-23",
+      parentConversationId: parentId,
+      rootConversationId: parentId,
+      parentCallId: "call-done-23",
+      agentName: "worker",
+      depth: 1,
+      status: "completed",
+      createdAt: 123,
+      settledAt: 1023,
+    });
+    await runtime.enqueue(parentId, { text: "second turn" });
+    await waitIdle(runtime, parentId);
+
+    expect(normalSystemPrompts).toHaveLength(2);
+    expect(normalSystemPrompts[0]).toBe(normalSystemPrompts[1]);
+    expect(normalSystemPrompts[0]).not.toContain("[Active subagents]");
+    expect(normalSystemPrompts[0]).not.toContain("act-1");
+    expect(normalSystemPrompts[0]).not.toContain("done-23");
+
+    const outcome = await runtime.compact(parentId);
+    expect(outcome.status).toBe("compacted");
+    if (outcome.status !== "compacted" || outcome.entry === undefined) {
+      throw new Error("Expected compaction checkpoint entry.");
+    }
+    const checkpointText = outcome.entry.parts
+      .map((part) => (part.type === "text" ? part.text : ""))
+      .join("\n");
+
+    expect(checkpointText).toContain("[Active subagents]");
+    expect(checkpointText).toContain("- act-1 (explorer): running");
+    expect(checkpointText).toContain("- act-2 (reviewer): awaiting-human");
+    expect(checkpointText).toContain("- act-3 (planner): awaiting-parent");
+
+    const listedLines = checkpointText.split("\n").filter((line) => line.startsWith("- "));
+    expect(listedLines).toHaveLength(20);
+    // 3 个活跃 + 最新 17 个终态（done-23 .. done-7）；更早的 done-1 .. done-6 应被截断排除
+    expect(checkpointText).toContain("- done-23 (worker): completed");
+    expect(checkpointText).toContain("- done-7 (worker): completed");
+    for (let i = 1; i <= 6; i += 1) {
+      expect(checkpointText).not.toContain(`- done-${String(i)} (`);
+    }
+
+    // 压缩后再跑一轮普通轮，system prompt 仍保持原样
+    await runtime.enqueue(parentId, { text: "third turn" });
+    await waitIdle(runtime, parentId);
+    expect(normalSystemPrompts[2]).toBe(normalSystemPrompts[0]);
+    expect(normalSystemPrompts[2]).not.toContain("[Active subagents]");
+  });
 });

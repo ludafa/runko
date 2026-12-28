@@ -39,5 +39,13 @@ export type { DirFSOptions } from "./dir.js";
 export { OverlayFS, fromDirectory } from "./overlay.js";
 export type { OverlayFSSnapshot } from "./overlay.js";
 
+export { captureBaseSnapshot, mergeOverlay } from "./merge.js";
+export type {
+  MergeOverlayOptions,
+  OverlayMergeConflict,
+  OverlayMergeConflictReason,
+  OverlayMergeResult,
+} from "./merge.js";
+
 export { createFileTools } from "./tools/index.js";
 export type { CreateFileToolsOptions, FileChange, FileToolName, ReadStateStore } from "./tools/index.js";

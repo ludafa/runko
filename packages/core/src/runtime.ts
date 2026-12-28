@@ -38,15 +38,14 @@
  * 内部直接调它上报——不经过 `ToolContext`，接口形状一个字不用改。这与
  * `@runko/virtual-fs` 的 `createFileTools(opts).onFileChange` 是同一个接缝家族。
  *
- * 本文件提供 `DerivedDataCollector`：每次 `executeToolCall` 前后「清空 → 收集 → 取走」。
- * 调用方构造工具集时把它的 `recordFileChange` / `recordPlanUpdate` 接成工具的回调选项，再把
- * **同一个实例**传给每次 `executeToolCall`。runtime 因此完全不需要知道这次调的是哪个工具
- * ——它只在 `execute()` 前后各读一次收集器，把这期间新增的记录归给这次调用。
- *
- * ⚠️ **这里有一个前提：同一个收集器不会被并发的 `executeToolCall` 共享。** 目前 loop 是逐个
- * 工具顺序执行，前提成立。**将来若引入并发工具调用，必须先给收集器加调用范围隔离**，否则
- * 派生数据会串到别的调用上。
+ * 本文件提供 `DerivedDataCollector`：每次 `executeToolCall` 在专属作用域里收集并取走
+ * 派生数据。调用方构造工具集时把它的 `recordFileChange` / `recordPlanUpdate` 接成工具的
+ * 回调选项，再把同一个实例传给每次 `executeToolCall`。`createDerivedDataCollector()`
+ * 内部用 `AsyncLocalStorage` 按调用隔离存储桶与子代理事件回调，因此同一 step 的多个
+ * 并发 `executeToolCall` 不会清空或混串彼此的派生数据与实时进度。
  */
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { SubagentProgressData, SubagentRefData } from "./state.js";
 import type { ApprovalContext, ApprovalPolicy, JsonValue, RunkoFS, SkillHandle, Tool, ToolContext, ToolReturn } from "./types.js";
 import { evaluateApproval, type OnceApprovalMemory } from "./approval.js";
 import { createSuspendRequest, requestSuspend } from "./suspend.js";
@@ -70,6 +69,11 @@ export interface ToolCallDerivedData {
   items?: ToolCallPlanItem[];
 }
 
+export interface SubagentEventCallbacks {
+  onProgress?: (data: SubagentProgressData) => void;
+  onRef?: (data: SubagentRefData) => void;
+}
+
 /** 派生数据的收集器：设计理由见本文件头"派生数据接缝"一节。 */
 export interface DerivedDataCollector {
   recordFileChange(change: ToolCallFileChange): void;
@@ -78,24 +82,83 @@ export interface DerivedDataCollector {
   drain(): ToolCallDerivedData;
 }
 
-export function createDerivedDataCollector(): DerivedDataCollector {
-  let changes: ToolCallFileChange[] = [];
-  let items: ToolCallPlanItem[] | undefined;
+interface DerivedDataScope {
+  changes: ToolCallFileChange[];
+  items?: ToolCallPlanItem[];
+  onSubagentProgress?: (data: SubagentProgressData) => void;
+  onSubagentRef?: (data: SubagentRefData) => void;
+}
 
-  return {
+interface DerivedDataScopeController {
+  run<T>(hooks: SubagentEventCallbacks, fn: () => Promise<T>): Promise<T>;
+  drainCurrent(): ToolCallDerivedData;
+  emitProgress(data: SubagentProgressData): void;
+  emitRef(data: SubagentRefData): void;
+}
+
+const scopeControllers = new WeakMap<DerivedDataCollector, DerivedDataScopeController>();
+
+function takeBucket(bucket: DerivedDataScope): ToolCallDerivedData {
+  const snapshot: ToolCallDerivedData =
+    bucket.items === undefined ? { changes: bucket.changes } : { changes: bucket.changes, items: bucket.items };
+  bucket.changes = [];
+  bucket.items = undefined;
+  return snapshot;
+}
+
+export function createDerivedDataCollector(): DerivedDataCollector {
+  const defaultBucket: DerivedDataScope = { changes: [] };
+  const scopeStorage = new AsyncLocalStorage<DerivedDataScope>();
+  const currentBucket = (): DerivedDataScope => scopeStorage.getStore() ?? defaultBucket;
+
+  const collector: DerivedDataCollector = {
     recordFileChange(change) {
-      changes.push(change);
+      currentBucket().changes.push(change);
     },
     recordPlanUpdate(next) {
-      items = next;
+      currentBucket().items = next;
     },
     drain() {
-      const snapshot: ToolCallDerivedData = items === undefined ? { changes } : { changes, items };
-      changes = [];
-      items = undefined;
-      return snapshot;
+      return takeBucket(currentBucket());
     },
   };
+
+  scopeControllers.set(collector, {
+    run(hooks, fn) {
+      const scopedBucket: DerivedDataScope = {
+        changes: [],
+        ...(hooks.onProgress === undefined ? {} : { onSubagentProgress: hooks.onProgress }),
+        ...(hooks.onRef === undefined ? {} : { onSubagentRef: hooks.onRef }),
+      };
+      return scopeStorage.run(scopedBucket, fn);
+    },
+    drainCurrent() {
+      return takeBucket(currentBucket());
+    },
+    emitProgress(data) {
+      scopeStorage.getStore()?.onSubagentProgress?.(data);
+    },
+    emitRef(data) {
+      scopeStorage.getStore()?.onSubagentRef?.(data);
+    },
+  });
+
+  return collector;
+}
+
+/** 当前收集器是否支持按调用作用域隔离（由 `createDerivedDataCollector` 构造）。 */
+export function hasScopedDerivedData(collector: DerivedDataCollector): boolean {
+  return scopeControllers.has(collector);
+}
+
+/** 在当前 `executeToolCall` 调用作用域内上报一条 transient 子代理进度事件。 */
+export function emitSubagentProgress(collector: DerivedDataCollector, data: SubagentProgressData): void {
+  scopeControllers.get(collector)?.emitProgress(data);
+}
+
+/** 在当前 `executeToolCall` 调用作用域内上报一条持久子代理引用事件。 */
+export function emitSubagentRef(collector: DerivedDataCollector, data: SubagentRefData): void {
+  scopeControllers.get(collector)?.emitRef(data);
 }
 
 // ---- 第 1 步：resolveToolCallApproval（输入校验 + 审批链，不执行工具） ----
@@ -195,6 +258,10 @@ export interface ExecuteToolCallOptions {
   onProgress?: (partial: string) => void;
   /** 本次调用期间要收集的派生数据（形状与理由见本文件头）。 */
   derivedData?: DerivedDataCollector;
+  /** 实时接收当前调用作用域内上报的子代理 transient 进度事件。 */
+  onSubagentProgress?: (data: SubagentProgressData) => void;
+  /** 实时接收当前调用作用域内上报的子代理持久引用事件。 */
+  onSubagentRef?: (data: SubagentRefData) => void;
   /**
    * `ctx.getSkill` 的真实现（P5，`@runko/core/skills/registry.js` 的
    * `createGetSkill`）：`session.ts` 经 `loop.ts` 把它一路传下来。未提供时退回
@@ -255,47 +322,57 @@ export async function executeToolCall(opts: ExecuteToolCallOptions): Promise<Too
     suspend: (reason) => requestSuspend(suspendRequest, reason),
   };
 
-  // 防御性清空：确保这次调用只归集这次调用期间产生的记录，不带上任何此前
-  // 调用遗留（理论上不该有，因为每次调用末尾都会 drain；这里是双重保险）。
-  opts.derivedData?.drain();
-
-  let rawOutput: ToolReturn;
-  try {
-    rawOutput = await opts.tool.execute(opts.input, ctx);
-  } catch (error) {
-    // 挂起的第一条识别路径：`SuspendSignal` 一路抛到这里（正常情形）。
-    if (suspendRequest.requested) {
-      return { status: "suspended", reason: suspendRequest.reason, derived: opts.derivedData?.drain() ?? emptyDerived() };
-    }
-    return {
-      status: "failed",
-      output: `Tool "${opts.toolName}" threw during execution: ${describeError(error)}.`,
-      derived: opts.derivedData?.drain() ?? emptyDerived(),
-    };
-  }
-
-  // 第二条识别路径：工具内部一句 `try { ... } catch { return "先跳过" }` 把信号吃掉了，
-  // `execute` 正常返回。**标记才是判据**，所以这里照样算挂起，`rawOutput` 连
-  // `outputSchema` 都不过——那个垫场返回值不该进账本。
-  if (suspendRequest.requested) {
-    return { status: "suspended", reason: suspendRequest.reason, derived: opts.derivedData?.drain() ?? emptyDerived() };
-  }
-
-  const derived = opts.derivedData?.drain() ?? emptyDerived();
-
-  if (opts.tool.outputSchema !== undefined) {
-    const parsedOutput = opts.tool.outputSchema.safeParse(rawOutput);
-    if (!parsedOutput.success) {
+  const runBody = async (drainDerived: () => ToolCallDerivedData): Promise<ToolCallResult> => {
+    let rawOutput: ToolReturn;
+    try {
+      rawOutput = await opts.tool.execute(opts.input, ctx);
+    } catch (error) {
+      // 挂起的第一条识别路径：`SuspendSignal` 一路抛到这里（正常情形）。
+      if (suspendRequest.requested) {
+        return { status: "suspended", reason: suspendRequest.reason, derived: drainDerived() };
+      }
       return {
         status: "failed",
-        output:
-          `Tool "${opts.toolName}" returned a value that does not match its declared outputSchema: ` +
-          `${parsedOutput.error.message}`,
-        derived,
+        output: `Tool "${opts.toolName}" threw during execution: ${describeError(error)}.`,
+        derived: drainDerived(),
       };
     }
-    return { status: "completed", output: parsedOutput.data, derived };
+
+    // 第二条识别路径：工具内部一句 `try { ... } catch { return "先跳过" }` 把信号吃掉了，
+    // `execute` 正常返回。**标记才是判据**，所以这里照样算挂起，`rawOutput` 连
+    // `outputSchema` 都不过——那个垫场返回值不该进账本。
+    if (suspendRequest.requested) {
+      return { status: "suspended", reason: suspendRequest.reason, derived: drainDerived() };
+    }
+
+    const derived = drainDerived();
+
+    if (opts.tool.outputSchema !== undefined) {
+      const parsedOutput = opts.tool.outputSchema.safeParse(rawOutput);
+      if (!parsedOutput.success) {
+        return {
+          status: "failed",
+          output:
+            `Tool "${opts.toolName}" returned a value that does not match its declared outputSchema: ` +
+            `${parsedOutput.error.message}`,
+          derived,
+        };
+      }
+      return { status: "completed", output: parsedOutput.data, derived };
+    }
+
+    return { status: "completed", output: rawOutput, derived };
+  };
+
+  const controller = opts.derivedData === undefined ? undefined : scopeControllers.get(opts.derivedData);
+  if (controller !== undefined) {
+    return controller.run(
+      { onProgress: opts.onSubagentProgress, onRef: opts.onSubagentRef },
+      () => runBody(() => controller.drainCurrent()),
+    );
   }
 
-  return { status: "completed", output: rawOutput, derived };
+  // 兼容外部自定义（未由 createDerivedDataCollector 构造的）收集器：执行前防御性清空。
+  opts.derivedData?.drain();
+  return runBody(() => opts.derivedData?.drain() ?? emptyDerived());
 }

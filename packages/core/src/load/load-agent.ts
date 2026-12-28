@@ -43,7 +43,9 @@ import type { LanguageModel } from "ai";
 import type { AgentDefinition, BuiltinToolName } from "../agent.js";
 import { loadSkillFromDirectory, loadSkillFromMarkdown } from "../skills/loader.js";
 import type { Skill } from "../skill.js";
+import type { SubagentDefinition } from "../subagent.js";
 import type { ApprovalPolicy, Tool } from "../types.js";
+import { parseSubagentMarkdown } from "./parse-subagent.js";
 
 export interface LoadAgentOptions {
   /** 覆盖 `agent.ts`/`agent.json` 里的 model（无论文件是否提供了 model，opts 优先，§4.7 原文）。 */
@@ -58,6 +60,8 @@ const AGENT_JSON_FILENAME = "agent.json";
 const TOOLS_DIRNAME = "tools";
 const SKILLS_DIRNAME = "skills";
 const SKILL_MD_FILENAME = "SKILL.md";
+const AGENTS_DIRNAME = "agents";
+const DOT_AGENTS_DIRNAME = ".agents";
 
 // ---- 受控的 unknown 窄化入口（本文件头注释） ----
 
@@ -357,6 +361,32 @@ async function loadSkillsDir(absoluteDir: string): Promise<Skill[]> {
   return skills;
 }
 
+// ---- agents/*.md + .agents/agents/*.md：纯 frontmatter 子代理定义（docs/logic/orchestration/tech/subagent.md 附录 A） ----
+
+async function loadSubagentsDir(absoluteDir: string): Promise<SubagentDefinition[]> {
+  const candidateDirs = [
+    nodePath.join(absoluteDir, AGENTS_DIRNAME),
+    nodePath.join(absoluteDir, DOT_AGENTS_DIRNAME, AGENTS_DIRNAME),
+  ];
+  const byFileName = new Map<string, SubagentDefinition>();
+
+  for (const agentsDir of candidateDirs) {
+    if (!(await fileExists(agentsDir))) {continue;}
+    const entries = (await nodeFs.readdir(agentsDir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (!entry.isFile() || entry.name.startsWith(".") || !entry.name.endsWith(".md")) {continue;}
+      const filePath = nodePath.join(agentsDir, entry.name);
+      const markdown = await nodeFs.readFile(filePath, "utf8");
+      const fallbackName = entry.name.slice(0, -".md".length);
+      byFileName.set(entry.name, parseSubagentMarkdown(fallbackName, markdown, filePath));
+    }
+  }
+
+  return [...byFileName.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([, subagent]) => subagent);
+}
+
 // ---- loadAgent(dir, opts?) ----
 
 /**
@@ -371,6 +401,7 @@ export async function loadAgent(dir: string, opts: LoadAgentOptions = {}): Promi
   const configFromFile = await loadAgentConfigFile(absoluteDir);
   const tools = await loadToolsDir(absoluteDir);
   const skills = await loadSkillsDir(absoluteDir);
+  const subagents = await loadSubagentsDir(absoluteDir);
 
   const model = opts.model ?? configFromFile.model;
   if (model === undefined) {
@@ -386,6 +417,7 @@ export async function loadAgent(dir: string, opts: LoadAgentOptions = {}): Promi
     ...(Object.keys(tools).length > 0 ? { tools } : {}),
     ...(configFromFile.builtinTools !== undefined ? { builtinTools: configFromFile.builtinTools } : {}),
     ...(skills.length > 0 ? { skills } : {}),
+    ...(subagents.length > 0 ? { subagents } : {}),
     ...(configFromFile.maxTurnsPerRun !== undefined ? { maxTurnsPerRun: configFromFile.maxTurnsPerRun } : {}),
     ...(configFromFile.maxOutputTokens !== undefined ? { maxOutputTokens: configFromFile.maxOutputTokens } : {}),
     ...(configFromFile.maxContextTokens !== undefined ? { maxContextTokens: configFromFile.maxContextTokens } : {}),

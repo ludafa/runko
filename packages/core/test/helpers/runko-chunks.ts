@@ -15,6 +15,7 @@ import type {
   RunkoChunk,
   RunkoUIMessage,
   PlanUpdateData,
+  SubagentRefData,
   ToolProgressData,
   ToolTimingData,
 } from "../../src/state.js";
@@ -102,6 +103,13 @@ export function toolTimingParts(message: RunkoUIMessage): DataUIPart<{ "tool-tim
   );
 }
 
+/** `data-subagent-ref`（持久部件，子代理引用卡片）——同上具名筛选器，避免泛型判别联合断言。 */
+export function subagentRefParts(message: RunkoUIMessage): DataUIPart<{ "subagent-ref": SubagentRefData }>[] {
+  return message.parts.filter(
+    (part): part is DataUIPart<{ "subagent-ref": SubagentRefData }> => part.type === "data-subagent-ref",
+  );
+}
+
 /** 账本级查找：某个 `toolCallId` 对应的 `data-tool-timing` 部件（跨消息扫描，upsert 的落点是"产出这次结算的那条消息"，调用方通常已经知道是哪条，但也提供跨账本版本省得重复写 flatMap）。 */
 export function toolTimingPartFor(messages: RunkoUIMessage[], toolCallId: string): ToolTimingData | undefined {
   for (const message of messages) {
@@ -150,7 +158,7 @@ function assertNeverChunk(chunk: never): never {
  * `approvalId` 等——`loop.ts` 用 `randomUUID()` 生成，两次独立跑不会相等）
  * 只留语义内容——供"两条独立跑的 chunk 序列结构是否等价"这类比较使用
  * （`steer.test.ts` 的 drainSteers 等价类回归）。`switch` 覆盖 `RunkoChunk`
- * 全部 32 个变体（同 `events.test.ts` 的 `describeChunk`，两处独立维护——
+ * 全部 35 个变体（同 `events.test.ts` 的 `describeChunk`，两处独立维护——
  * 都是"漏一个变体编译即炸"的防线，重复正是这个防线的意义所在）。
  *
  * `data-tool-timing` 同样丢掉具体的 `startedAt`/`completedAt` 数值——两者是
@@ -213,6 +221,10 @@ export function fingerprintChunk(chunk: RunkoChunk): string {
       return `data-tool-timing:settled=${String(chunk.data.completedAt !== undefined)}`;
     case "data-compaction-status":
       return `data-compaction-status:${chunk.data.phase}:${chunk.data.trigger}:transient=${String(chunk.transient)}`;
+    case "data-subagent-progress":
+      return `data-subagent-progress:${chunk.data.agentName}:${chunk.data.phase}:${chunk.data.text}:transient=${String(chunk.transient)}`;
+    case "data-subagent-ref":
+      return `data-subagent-ref:${chunk.data.agentName}:${chunk.data.status}`;
     case "start-step":
       return "start-step";
     case "finish-step":
@@ -243,6 +255,7 @@ function fingerprintPart(part: RunkoUIMessage["parts"][number]): string {
   if (part.type === "step-start") {return "step-start";}
   if (part.type === "file") {return `file:${part.mediaType}`;}
   if (part.type === "data-tool-timing") {return `data-tool-timing:settled=${String(part.data.completedAt !== undefined)}`;}
+  if (part.type === "data-subagent-ref") {return `data-subagent-ref:${part.data.agentName}:${part.data.status}`;}
   if (part.type.startsWith("data-") && "data" in part) {return `${part.type}:${JSON.stringify(part.data)}`;}
   if ((part.type.startsWith("tool-") || part.type === "dynamic-tool") && "state" in part) {
     return `${part.type}:${part.state}`;

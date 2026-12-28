@@ -18,7 +18,13 @@
  * });
  * ```
  */
-import type { Arbitration, NodeRegistry, Persistence, ToolTailStore } from "@runko/agent";
+import type {
+  Arbitration,
+  NodeRegistry,
+  Persistence,
+  SubagentLinkStore,
+  ToolTailStore,
+} from "@runko/agent";
 
 /** 一条一致性用例。`run` 抛错即失败——所有测试框架都认这个。 */
 export interface ConformanceCase<S> {
@@ -121,5 +127,11 @@ export interface NodeRegistryConformanceSetup {
 /** **[工具收尾](../../../docs/terms.md)的一致性套件要的 setup。** */
 export interface ToolTailConformanceSetup {
   tails: ToolTailStore;
+  cleanup?: () => Promise<void> | void;
+}
+
+/** **[子代理](../../../docs/terms.md)父子会话关联记录的一致性套件要的 setup。** */
+export interface SubagentLinkConformanceSetup {
+  subagents: SubagentLinkStore;
   cleanup?: () => Promise<void> | void;
 }

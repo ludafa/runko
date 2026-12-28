@@ -5,12 +5,11 @@
  * 设计见 docs/logic/engine/tech/compaction.md §4.3 与 §7.2。
  */
 import { randomUUID } from "node:crypto";
-import { pendingCallIds } from "@runko/core";
 import type { TurnPreparation } from "../prepare.js";
 import { describeError } from "../logger.js";
 import type { CompactOutcome, RuntimeCompactOptions } from "../types.js";
 import type { RuntimeContext } from "./context.js";
-import { needsContinuation, readLedgerEnd } from "./interrupted-marker.js";
+import { classifyPendingCalls, needsContinuation, readLedgerEnd } from "./interrupted-marker.js";
 import { backOut, runToCompletion, settleDisplacedTurn } from "./queue.js";
 import { OWNERSHIP_LOST_MESSAGE } from "./reasons.js";
 import { createActiveTurn } from "./registry.js";
@@ -143,9 +142,10 @@ export async function runCompact(
     }
 
     const tail = await readLedgerEnd(ctx.persistence, conversationId);
-    if (pendingCallIds(tail).length > 0) {
+    const pendingKind = classifyPendingCalls(tail);
+    if (pendingKind !== "none") {
       await finishIdle();
-      return { status: "rejected", reason: "awaiting_human" };
+      return { status: "rejected", reason: pendingKind === "awaiting_subagent" ? "awaiting_subagent" : "awaiting_human" };
     }
     if (needsContinuation(tail)) {
       await finishIdle();
@@ -190,9 +190,11 @@ export async function runCompact(
       return { status: "failed", message: turn.abortReason ?? "Compaction aborted." };
     }
 
+    const subagentLink =
+      ctx.persistence.subagents === undefined ? undefined : await ctx.persistence.subagents.get(conversationId);
     const session = await ctx.sessionFactory(
-      buildAgentDefinition(ctx, turn, preparation),
-      buildSessionOptions(ctx, turn, preparation, resume),
+      buildAgentDefinition(ctx, turn, preparation, { subagentLink }),
+      buildSessionOptions(ctx, turn, preparation, resume, { subagentLink }),
     );
     if (session.compact === undefined) {
       throw new Error("This session factory's sessions do not support compact().");

@@ -45,8 +45,13 @@ export {
   ABORT_DENY_MESSAGE,
   ABORT_REASON_SHUTDOWN,
   ABORT_REASON_USER,
+  AUTO_DENY_MESSAGE,
   OWNERSHIP_LOST_MESSAGE,
 } from "./runtime/reasons.js";
 export type { SuspendReason } from "./runtime/reasons.js";
 export type { Duration } from "./runtime/duration.js";
+export type { SubagentDispatcher, SubagentOutcomeSummary } from "./runtime/subagent-bridge.js";
+export { isActiveSubagentStatus, isSubagentCallReady, parseWaitAgentIds } from "./runtime/subagent-bridge.js";
+export type { PendingCallInfo, PendingCallsKind } from "./runtime/interrupted-marker.js";
+export { listPendingCalls, readLedgerEnd } from "./runtime/interrupted-marker.js";
 export { foldById } from "./runtime/turn.js";

@@ -20,12 +20,28 @@ import type {
   RunkoExec,
   RunkoFS,
   Skill,
+  SubagentDefinition,
+  SubagentHitlPolicy,
+  SubagentLimits,
+  SubagentWorkspaceMode,
   Tool,
 } from "@runko/core";
 import type { SessionTelemetry } from "@runko/core";
 import type { LanguageModel } from "ai";
 
 import type { TurnInput } from "./types.js";
+
+/** 当本轮属于一个[子代理](../../../docs/terms.md)[子会话](../../../docs/terms.md)时，向宿主透传的角色与隔离上下文。 */
+export interface SubagentContext {
+  parentConversationId: string;
+  rootConversationId: string;
+  agentName: string;
+  depth: number;
+  workspaceMode: SubagentWorkspaceMode;
+  hitl: SubagentHitlPolicy;
+  /** 仅同节点亲和运行时传入，供宿主零拷贝构造 `new OverlayFS(parentFs)`。 */
+  parentFs?: RunkoFS;
+}
 
 export interface PrepareTurnContext {
   conversationId: string;
@@ -45,6 +61,8 @@ export interface PrepareTurnContext {
   continuation?: true;
   /** 有它 = 本次装配是给手动 `/compact` 压缩检查点用的。 */
   compaction?: true;
+  /** 有它 = 本次装配面向一个子会话，宿主据此准备隔离工作区或子级权限策略。 */
+  subagent?: SubagentContext;
   /** 这一轮的轮号（1-based，从账本推的）。 */
   turnNumber: number;
   /**
@@ -72,6 +90,10 @@ export interface TurnPreparation {
   instructionsAppend?: string;
   /** 这一轮可用的全部 skill——由宿主从沙盒扫出来传入，框架不读沙盒。 */
   skills?: Skill[];
+  /** 覆盖 `agent.subagents`（供宿主从工作区动态扫描 `.agents/agents/*.md` 注入）。 */
+  subagents?: SubagentDefinition[];
+  /** 覆盖 `agent.subagentLimits`。 */
+  subagentLimits?: SubagentLimits;
   /** 宿主自己的工具（联网搜索等）。与 `agent.tools` 合并，同名以这里为准。 */
   tools?: Record<string, Tool>;
   /**

@@ -16,6 +16,7 @@ export type {
   NodeRegistryConformanceSetup,
   PersistenceConformanceSetup,
   RestartConformanceSetup,
+  SubagentLinkConformanceSetup,
   TakeoverConformanceSetup,
   ToolTailConformanceSetup,
 } from "./types.js";
@@ -30,4 +31,5 @@ export {
 } from "./arbitration.js";
 export { handoverCases } from "./handover.js";
 export { nodeRegistryCases } from "./node-registry.js";
+export { subagentLinkCases } from "./subagents.js";
 export { toolTailCases } from "./tool-tails.js";

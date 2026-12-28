@@ -25,3 +25,4 @@ export type { FramesToStreamOptions } from "./frames.js";
 export { framesToStream, readFrames } from "./frames.js";
 
 export type { RunkoDatabase } from "@runko/persist-kysely";
+export type { SubagentDispatcher, SubagentLinkStore } from "@runko/agent";

@@ -36,7 +36,9 @@ import type { LanguageModel } from "ai";
 import type { AgentDefinition, BuiltinToolName } from "../agent.js";
 import { loadSkillFromFS, loadSkillFromMarkdown } from "../skills/loader.js";
 import type { Skill } from "../skill.js";
+import type { SubagentDefinition } from "../subagent.js";
 import type { DirEntry, RunkoFS, Tool } from "../types.js";
+import { parseSubagentMarkdown } from "./parse-subagent.js";
 
 export interface LoadAgentFromFSOptions {
   /** 必需——见本文件头，永远不从 `dir` 读取。 */
@@ -54,6 +56,8 @@ export interface LoadAgentFromFSOptions {
 const INSTRUCTIONS_FILENAME = "instructions.md";
 const SKILLS_DIRNAME = "skills";
 const SKILL_MD_FILENAME = "SKILL.md";
+const AGENTS_DIRNAME = "agents";
+const DOT_AGENTS_DIRNAME = ".agents";
 
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -113,14 +117,43 @@ async function loadSkillsDirFromFS(fs: RunkoFS, dir: string): Promise<Skill[]> {
   return skills;
 }
 
+async function loadSubagentsDirFromFS(fs: RunkoFS, dir: string): Promise<SubagentDefinition[]> {
+  const candidateDirs = [
+    joinVirtualPath(dir, AGENTS_DIRNAME),
+    joinVirtualPath(joinVirtualPath(dir, DOT_AGENTS_DIRNAME), AGENTS_DIRNAME),
+  ];
+  const byFileName = new Map<string, SubagentDefinition>();
+
+  for (const agentsDir of candidateDirs) {
+    let entries: DirEntry[];
+    try {
+      entries = await fs.readdir(agentsDir);
+    } catch {
+      continue;
+    }
+    for (const entry of [...entries].sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.type !== "file" || entry.name.startsWith(".") || !entry.name.endsWith(".md")) {continue;}
+      const filePath = joinVirtualPath(agentsDir, entry.name);
+      const markdown = new TextDecoder().decode(await fs.readFile(filePath));
+      const fallbackName = entry.name.slice(0, -".md".length);
+      byFileName.set(entry.name, parseSubagentMarkdown(fallbackName, markdown, filePath));
+    }
+  }
+
+  return [...byFileName.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([, subagent]) => subagent);
+}
+
 /**
  * L3 目录约定层，虚拟 FS 版本（docs/logic/engine/tech/core-sdk.md §4.7）。只读 `instructions.md` 与
- * `skills/`（本文件头）；`opts.model` 必需——本函数从不读取/求值
- * `agent.ts`/`agent.json`/`tools/*.ts`。
+ * `skills/` 及纯数据 frontmatter 的 `agents/*.md` / `.agents/agents/*.md`；`opts.model` 必需——
+ * 本函数从不读取/求值 `agent.ts`/`agent.json`/`tools/*.ts`。
  */
 export async function loadAgentFromFS(fs: RunkoFS, dir: string, opts: LoadAgentFromFSOptions = {}): Promise<AgentDefinition> {
   const instructions = await resolveInstructionsFromFS(fs, dir, opts);
   const skills = await loadSkillsDirFromFS(fs, dir);
+  const subagents = await loadSubagentsDirFromFS(fs, dir);
 
   const model = opts.model;
   if (model === undefined) {
@@ -137,6 +170,7 @@ export async function loadAgentFromFS(fs: RunkoFS, dir: string, opts: LoadAgentF
     ...(opts.tools !== undefined && Object.keys(opts.tools).length > 0 ? { tools: opts.tools } : {}),
     ...(opts.builtinTools !== undefined ? { builtinTools: opts.builtinTools } : {}),
     ...(skills.length > 0 ? { skills } : {}),
+    ...(subagents.length > 0 ? { subagents } : {}),
     ...(opts.maxTurnsPerRun !== undefined ? { maxTurnsPerRun: opts.maxTurnsPerRun } : {}),
     ...(opts.maxOutputTokens !== undefined ? { maxOutputTokens: opts.maxOutputTokens } : {}),
     ...(opts.maxContextTokens !== undefined ? { maxContextTokens: opts.maxContextTokens } : {}),

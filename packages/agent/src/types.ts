@@ -143,7 +143,7 @@ export type CompactOutcome =
   | { status: "skipped"; reason: "nothing_to_compact" }
   | {
       status: "rejected";
-      reason: "busy" | "shutting_down" | "held_by_other" | "awaiting_human" | "unfinished";
+      reason: "busy" | "shutting_down" | "held_by_other" | "awaiting_human" | "awaiting_subagent" | "unfinished";
       holder?: string;
     }
   | { status: "failed"; message: string };

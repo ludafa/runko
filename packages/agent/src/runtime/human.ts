@@ -18,7 +18,7 @@ import type { HumanDecision, JsonValue } from "@runko/core";
 
 import type { Logger } from "../logger.js";
 import { describeError } from "../logger.js";
-import type { DecisionStore } from "../persistence.js";
+import type { DecisionStore, SubagentLink } from "../persistence.js";
 import type { AskUserOutcome, ActiveTurn, PendingEntry, TurnRegistry } from "./registry.js";
 import { ABORT_DENY_MESSAGE, UNRECORDED_DENY_MESSAGE } from "./reasons.js";
 import type { SuspendReason } from "./reasons.js";
@@ -35,6 +35,10 @@ export interface HumanBridgeOptions {
   logger: Logger;
   onApprovalPending?: (event: ApprovalPendingEvent) => void;
   onQuestionPending?: (event: QuestionPendingEvent) => void;
+  /** `hitl: "bubble"` 子会话进入审批/提问等待时调用（更新关联并向父流冒泡）。 */
+  onSubagentAwaitingHuman?: (turn: ActiveTurn, link: SubagentLink, text: string) => void;
+  /** `hitl: "bubble"` 子会话在内存窗口内完成裁决且无其余待裁决项时调用。 */
+  onSubagentResumed?: (turn: ActiveTurn, link: SubagentLink, text: string) => Promise<void>;
 }
 
 export interface ApprovalPendingEvent {
@@ -43,6 +47,10 @@ export interface ApprovalPendingEvent {
   toolName: string;
   input: JsonValue;
   userId?: string;
+  /** 审批冒泡自子会话时附带的父会话 ID。 */
+  parentConversationId?: string;
+  /** 审批冒泡自子会话时附带的子代理角色名。 */
+  agentName?: string;
   /** 这次在内存里会等多久才[挂起](../../../../docs/terms.md)（毫秒）；`0` = 已经立刻挂起了。 */
   timeoutMs: number;
 }
@@ -53,6 +61,10 @@ export interface QuestionPendingEvent {
   question: string;
   options?: string[];
   userId?: string;
+  /** 提问冒泡自子会话时附带的父会话 ID。 */
+  parentConversationId?: string;
+  /** 提问冒泡自子会话时附带的子代理角色名。 */
+  agentName?: string;
   /** 同 `ApprovalPendingEvent.timeoutMs`。 */
   timeoutMs: number;
 }
@@ -147,6 +159,17 @@ export class HumanBridge {
             turn.pendingReviews.set(req.callId, { resolve, timer, recorded, toolName: req.toolName, input: req.input });
           });
 
+    const bubbleLink = turn.subagentHitl === "bubble" ? turn.subagentLink : undefined;
+    if (bubbleLink !== undefined) {
+      this.notify(() => {
+        this.opts.onSubagentAwaitingHuman?.(
+          turn,
+          bubbleLink,
+          `Approval required for tool "${req.toolName}" in subagent "${bubbleLink.agentName}".`,
+        );
+      });
+    }
+
     // 立刻挂起的也要通知：人得知道有一张卡片等着他答（推送就靠这个）。
     this.notify(() => {
       this.opts.onApprovalPending?.({
@@ -155,6 +178,9 @@ export class HumanBridge {
         toolName: req.toolName,
         input: req.input,
         ...(turn.input.userId !== undefined ? { userId: turn.input.userId } : {}),
+        ...(bubbleLink !== undefined
+          ? { parentConversationId: bubbleLink.parentConversationId, agentName: bubbleLink.agentName }
+          : {}),
         timeoutMs: suspending !== undefined ? 0 : windowMs,
       });
     });
@@ -186,6 +212,17 @@ export class HumanBridge {
             turn.pendingQuestions.set(req.callId, { resolve, timer, recorded, question: req.question });
           });
 
+    const bubbleLink = turn.subagentHitl === "bubble" ? turn.subagentLink : undefined;
+    if (bubbleLink !== undefined) {
+      this.notify(() => {
+        this.opts.onSubagentAwaitingHuman?.(
+          turn,
+          bubbleLink,
+          `Subagent "${bubbleLink.agentName}" asks: ${req.question}`,
+        );
+      });
+    }
+
     this.notify(() => {
       this.opts.onQuestionPending?.({
         conversationId,
@@ -193,6 +230,9 @@ export class HumanBridge {
         question: req.question,
         ...(req.options !== undefined ? { options: req.options } : {}),
         ...(turn.input.userId !== undefined ? { userId: turn.input.userId } : {}),
+        ...(bubbleLink !== undefined
+          ? { parentConversationId: bubbleLink.parentConversationId, agentName: bubbleLink.agentName }
+          : {}),
         timeoutMs: suspending !== undefined ? 0 : windowMs,
       });
     });
@@ -239,7 +279,12 @@ export class HumanBridge {
   }
 
   /** 同上，但**直接对着给定的那一轮**结清，不再按 conversationId 回查登记表。 */
-  private async settleReviewOn(turn: ActiveTurn, callId: string, decision: SubmittedDecision): Promise<boolean> {
+  private async settleReviewOn(
+    turn: ActiveTurn,
+    callId: string,
+    decision: SubmittedDecision,
+    notifyResume = true,
+  ): Promise<boolean> {
     const conversationId = turn.conversationId;
     const pending = takePending(turn.pendingReviews, callId);
     if (pending === undefined) {return false;}
@@ -252,6 +297,17 @@ export class HumanBridge {
       ...(decision.message !== undefined ? { message: decision.message } : {}),
       decidedAt: Date.now(),
     });
+    if (
+      notifyResume &&
+      !turn.aborted &&
+      turn.suspending === undefined &&
+      turn.pendingReviews.size === 0 &&
+      turn.pendingQuestions.size === 0 &&
+      turn.subagentHitl === "bubble" &&
+      turn.subagentLink !== undefined
+    ) {
+      await this.opts.onSubagentResumed?.(turn, turn.subagentLink, `Resumed subagent "${turn.subagentLink.agentName}".`);
+    }
 
     pending.resolve(
       decision.outcome === "allow"
@@ -268,7 +324,13 @@ export class HumanBridge {
   }
 
   /** 同上，但直接对着给定的那一轮结清。 */
-  private async settleQuestionOn(turn: ActiveTurn, callId: string, outcome: AskUserOutcome, decidedBy?: string): Promise<boolean> {
+  private async settleQuestionOn(
+    turn: ActiveTurn,
+    callId: string,
+    outcome: AskUserOutcome,
+    decidedBy?: string,
+    notifyResume = true,
+  ): Promise<boolean> {
     const conversationId = turn.conversationId;
     const pending = takePending(turn.pendingQuestions, callId);
     if (pending === undefined) {return false;}
@@ -280,6 +342,17 @@ export class HumanBridge {
       ...(decidedBy !== undefined ? { decidedBy } : {}),
       decidedAt: Date.now(),
     });
+    if (
+      notifyResume &&
+      !turn.aborted &&
+      turn.suspending === undefined &&
+      turn.pendingReviews.size === 0 &&
+      turn.pendingQuestions.size === 0 &&
+      turn.subagentHitl === "bubble" &&
+      turn.subagentLink !== undefined
+    ) {
+      await this.opts.onSubagentResumed?.(turn, turn.subagentLink, `Resumed subagent "${turn.subagentLink.agentName}".`);
+    }
 
     pending.resolve(outcome);
     return true;
@@ -339,10 +412,10 @@ export class HumanBridge {
     const reviewIds = [...turn.pendingReviews.keys()];
     const questionIds = [...turn.pendingQuestions.keys()];
     for (const callId of reviewIds) {
-      await this.settleReviewOn(turn, callId, { outcome: "deny", message: reason });
+      await this.settleReviewOn(turn, callId, { outcome: "deny", message: reason }, false);
     }
     for (const callId of questionIds) {
-      await this.settleQuestionOn(turn, callId, { outcome: "timeout" });
+      await this.settleQuestionOn(turn, callId, { outcome: "timeout" }, undefined, false);
     }
   }
 

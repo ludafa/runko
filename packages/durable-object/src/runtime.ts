@@ -18,8 +18,25 @@
  * 只挂一个永不 resolve 的 promise 则不受影响）。框架的[定时回捞](../../../docs/terms.md)是个常驻
  * `setInterval`，开着它对象就永远留在内存里。所以缺省关掉它，回捞改在 `alarm()` 里做。
  */
-import type { AgentRuntime, AgentRuntimeOptions, Duration, RuntimeHooks } from "@runko/agent";
-import { createAgentRuntime, describeError, noopLogger } from "@runko/agent";
+import type {
+  AgentRuntime,
+  AgentRuntimeOptions,
+  Duration,
+  Persistence,
+  RuntimeHooks,
+  SubagentDispatcher,
+  SubagentLinkStore,
+} from "@runko/agent";
+import {
+  createAgentRuntime,
+  describeError,
+  isActiveSubagentStatus,
+  isSubagentCallReady,
+  listPendingCalls,
+  noopLogger,
+  parseWaitAgentIds,
+  readLedgerEnd,
+} from "@runko/agent";
 import type { RunkoDatabase } from "@runko/persist-kysely";
 import { kyselyPersistence } from "@runko/persist-kysely";
 import type { Kysely } from "kysely";
@@ -28,7 +45,8 @@ import { durableObjectArbitration } from "./arbitration.js";
 import type { SqlStorageLike } from "./dialect.js";
 import { durableObjectKysely } from "./dialect.js";
 import { durationToMs } from "./duration.js";
-import { migrateDurableObject } from "./migrate.js";
+import type { OwnershipTables } from "./migrate.js";
+import { migrateDurableObject, OWNERSHIP_TABLE } from "./migrate.js";
 
 const LOG_SCOPE = "durable-object:runtime";
 
@@ -53,12 +71,16 @@ export interface DurableObjectStateLike {
 }
 
 export interface DurableObjectRuntimeOptions
-  extends Omit<AgentRuntimeOptions, "persistence" | "arbitration" | "stream" | "handover"> {
+  extends Omit<AgentRuntimeOptions, "persistence" | "arbitration" | "stream" | "handover" | "subagentDispatcher"> {
   /**
    * 一轮在跑时多久靠定时唤醒（alarm）醒一次；有待接手的对话没推动时，也按这个间隔再推。
    * 缺省 `"1m"`；`0` = 不设 alarm。
    */
   watchdogInterval?: Duration;
+  /** 外部共享的子代理关联存储（如 D1 实现）；跨 DO 全局索引不能只放单 DO SQLite。 */
+  subagents?: SubagentLinkStore;
+  /** 跨 DO 子代理派发器（通过 stub RPC 驱动独立子 DO 并行执行）。 */
+  subagentDispatcher?: SubagentDispatcher;
 }
 
 export interface DurableObjectRuntime {
@@ -71,6 +93,8 @@ export interface DurableObjectRuntime {
   readonly ready: Promise<void>;
   /** 在 DO 类的 `alarm()` 里调。 */
   alarm(): Promise<void>;
+  /** 子会话到达终态或上报 `awaiting-parent` 后，供外部 RPC 回调唤醒父会话。 */
+  onSubagentSettled(parentConversationId: string, childConversationId: string): Promise<void>;
 }
 
 /**
@@ -88,16 +112,27 @@ function withDefaults(options: DurableObjectRuntimeOptions): Pick<AgentRuntimeOp
   };
 }
 
+type SubagentWaitCheck =
+  | { state: "idle" }
+  | { state: "active" }
+  | { state: "ready"; childConversationId: string };
+
 export function createDurableObjectRuntime(ctx: DurableObjectStateLike, options: DurableObjectRuntimeOptions): DurableObjectRuntime {
-  const { watchdogInterval, ...agentOptions } = options;
+  const { watchdogInterval, subagents, subagentDispatcher, ...agentOptions } = options;
   const watchdogMs = durationToMs(watchdogInterval ?? DEFAULT_WATCHDOG_INTERVAL, "watchdogInterval");
   const sweepBatch = options.sweep?.batch ?? DEFAULT_SWEEP_BATCH;
   const logger = options.logger ?? noopLogger;
   const db = durableObjectKysely<RunkoDatabase>(ctx.storage.sql);
+  const ownershipTables = db.withTables<OwnershipTables>();
+  const basePersistence = kyselyPersistence(db, { flavor: "sqlite" });
+  const persistence: Persistence =
+    subagents !== undefined ? { ...basePersistence, subagents } : basePersistence;
   const arbitration = durableObjectArbitration(db);
   const userHooks: RuntimeHooks = options.hooks ?? {};
   /** 本实例上起过轮的会话。`alarm()` 逐个问还在不在跑，不在的就移出去。 */
   const watched = new Set<string>();
+  /** 正在等待子会话的父会话 ID（配合 `agent_do_ownership` 跨驱逐恢复巡检）。 */
+  const watchedParents = new Set<string>();
 
   /** 设 alarm。已经有一个不晚于目标时刻的就不动它：它到点时 `alarm()` 会接着设。 */
   async function armWatchdog(): Promise<void> {
@@ -116,11 +151,71 @@ export function createDurableObjectRuntime(ctx: DurableObjectStateLike, options:
     return ((await arbitration.listSweepCandidates?.({ limit: 1 })) ?? []).length > 0;
   }
 
+  async function listKnownConversations(): Promise<string[]> {
+    const rows = await ownershipTables.selectFrom(OWNERSHIP_TABLE).select("conversation_id").execute();
+    return rows.map((row) => row.conversation_id);
+  }
+
+  async function inspectSubagentWait(conversationId: string): Promise<SubagentWaitCheck> {
+    if (subagents === undefined) {
+      return { state: "idle" };
+    }
+    const tail = await readLedgerEnd(persistence, conversationId);
+    const waitCalls = listPendingCalls(tail).filter((call) => call.isSubagentWait);
+    if (waitCalls.length === 0) {
+      return { state: "idle" };
+    }
+    const links = await subagents.listByParent(conversationId);
+    const byId = new Map(links.map((link) => [link.childConversationId, link]));
+    let hasActive = false;
+    for (const call of waitCalls) {
+      if (call.toolName === "spawn-agent") {
+        const matched = links.filter((link) => link.parentCallId === call.callId);
+        if (matched.length === 0) {
+          continue;
+        }
+        if (isSubagentCallReady(matched)) {
+          const target = matched.find((link) => link.status === "awaiting-parent") ?? matched[0];
+          if (target !== undefined) {
+            return { state: "ready", childConversationId: target.childConversationId };
+          }
+        }
+        if (matched.some((link) => isActiveSubagentStatus(link.status))) {
+          hasActive = true;
+        }
+        continue;
+      }
+      const agentIds = parseWaitAgentIds(call.input);
+      if (agentIds === undefined) {
+        continue;
+      }
+      const missingId = agentIds.find((id) => !byId.has(id));
+      if (missingId !== undefined) {
+        return { state: "ready", childConversationId: missingId };
+      }
+      const matched = agentIds.flatMap((id) => {
+        const link = byId.get(id);
+        return link !== undefined ? [link] : [];
+      });
+      if (isSubagentCallReady(matched)) {
+        const target = matched.find((link) => link.status === "awaiting-parent") ?? matched[0];
+        if (target !== undefined) {
+          return { state: "ready", childConversationId: target.childConversationId };
+        }
+      }
+      if (matched.some((link) => isActiveSubagentStatus(link.status))) {
+        hasActive = true;
+      }
+    }
+    return hasActive ? { state: "active" } : { state: "idle" };
+  }
+
   const runtime = createAgentRuntime({
     ...agentOptions,
     ...withDefaults(options),
-    persistence: kyselyPersistence(db, { flavor: "sqlite" }),
+    persistence,
     arbitration,
+    ...(subagentDispatcher !== undefined ? { subagentDispatcher } : {}),
     hooks: {
       ...userHooks,
       onTurnStart: (event) => {
@@ -133,6 +228,22 @@ export function createDurableObjectRuntime(ctx: DurableObjectStateLike, options:
         });
         userHooks.onTurnStart?.(event);
       },
+      onTurnSettled: (event) => {
+        if (subagents !== undefined) {
+          if (event.status === "suspended") {
+            watchedParents.add(event.conversationId);
+            void armWatchdog().catch((error: unknown) => {
+              logger.warn(LOG_SCOPE, "could not set the subagent watchdog alarm", {
+                conversationId: event.conversationId,
+                error: describeError(error),
+              });
+            });
+          } else if (event.status === "completed" || event.status === "failed" || event.status === "interrupted") {
+            watchedParents.delete(event.conversationId);
+          }
+        }
+        userHooks.onTurnSettled?.(event);
+      },
     },
   });
 
@@ -143,6 +254,17 @@ export function createDurableObjectRuntime(ctx: DurableObjectStateLike, options:
     // `start()` 那一次回捞没推动的（比如推的时候抛了），交给下一次 alarm 再推。
     if (await hasSweepCandidates()) {
       await armWatchdog();
+      return;
+    }
+    if (subagents !== undefined) {
+      for (const conversationId of await listKnownConversations()) {
+        const check = await inspectSubagentWait(conversationId);
+        if (check.state !== "idle") {
+          watchedParents.add(conversationId);
+          await armWatchdog();
+          break;
+        }
+      }
     }
   });
   // 调用方不 await 它也不该冒出未处理的 rejection；await 它的照样拿到原来的错误。
@@ -154,6 +276,10 @@ export function createDurableObjectRuntime(ctx: DurableObjectStateLike, options:
     runtime,
     db,
     ready,
+    async onSubagentSettled(parentConversationId: string, childConversationId: string): Promise<void> {
+      await ready;
+      await runtime.notifySubagentSettled(parentConversationId, childConversationId);
+    },
     async alarm(): Promise<void> {
       await ready;
       // 定时回捞的那一份活：推一把打了待接手标记、此刻没人在跑的对话。
@@ -168,6 +294,30 @@ export function createDurableObjectRuntime(ctx: DurableObjectStateLike, options:
           busy = true;
         } else {
           watched.delete(conversationId);
+        }
+      }
+      if (subagents !== undefined) {
+        const parentCandidates = new Set([...watchedParents, ...(await listKnownConversations())]);
+        for (const conversationId of parentCandidates) {
+          const check = await inspectSubagentWait(conversationId);
+          if (check.state === "ready") {
+            watchedParents.add(conversationId);
+            busy = true;
+            try {
+              await runtime.notifySubagentSettled(conversationId, check.childConversationId);
+            } catch (error: unknown) {
+              logger.warn(LOG_SCOPE, "failed to wake parent waiting on settled subagents during alarm", {
+                conversationId,
+                childConversationId: check.childConversationId,
+                error: describeError(error),
+              });
+            }
+          } else if (check.state === "active") {
+            watchedParents.add(conversationId);
+            busy = true;
+          } else {
+            watchedParents.delete(conversationId);
+          }
         }
       }
       if (watchdogMs > 0 && (busy || (await hasSweepCandidates()))) {

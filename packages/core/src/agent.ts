@@ -5,6 +5,7 @@
  */
 import type { LanguageModel } from "ai";
 import type { CompactionConfig } from "./compaction/types.js";
+import type { SubagentDefinition, SubagentLimits } from "./subagent.js";
 import type { Tool } from "./types.js";
 import type { Skill } from "./skill.js";
 
@@ -66,6 +67,10 @@ export interface AgentDefinition {
   maxContextTokens?: number;
   /** 上下文压缩配置（docs/logic/engine/tech/compaction.md §7.1）；未配时零隐式行为。 */
   compaction?: CompactionConfig;
+  /** 子代理角色声明（docs/logic/orchestration/tech/subagent.md §3.1）；未配时零开销、零额外提示、零工具。 */
+  subagents?: SubagentDefinition[];
+  /** 子代理嵌套深度与并发护栏（默认 `maxDepth: 1`、`maxConcurrent: 4`）。 */
+  subagentLimits?: SubagentLimits;
 }
 
 /** 恒等函数：价值在类型推导与将来扩展位，不做任何运行时校验/拷贝。 */

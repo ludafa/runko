@@ -12,7 +12,7 @@ function assertNever(x: never): never {
   throw new Error(`unreachable variant: ${JSON.stringify(x)}`);
 }
 
-/** 穷尽 `RunkoChunk`（ai 的 `UIMessageChunk` 词汇表，对 `RunkoUIMessage` 实例化）的全部 32 个 `type` 判别值（含 chat 可观测性新增的 `data-tool-timing`）。 */
+/** 穷尽 `RunkoChunk`（ai 的 `UIMessageChunk` 词汇表，对 `RunkoUIMessage` 实例化）的全部 35 个 `type` 判别值。 */
 function describeChunk(chunk: RunkoChunk): string {
   switch (chunk.type) {
     case "text-start":
@@ -69,6 +69,10 @@ function describeChunk(chunk: RunkoChunk): string {
       return `data-tool-timing:${chunk.data.toolCallId}:${String(chunk.data.completedAt !== undefined)}`;
     case "data-compaction-status":
       return `data-compaction-status:${chunk.data.compactionId}:${chunk.data.phase}:${chunk.data.trigger}:transient=${String(chunk.transient)}`;
+    case "data-subagent-progress":
+      return `data-subagent-progress:${chunk.data.childConversationId}:${chunk.data.phase}:${chunk.data.agentName}:transient=${String(chunk.transient)}`;
+    case "data-subagent-ref":
+      return `data-subagent-ref:${chunk.data.childConversationId}:${chunk.data.status}:${chunk.data.agentName}`;
     case "start-step":
       return "start-step";
     case "finish-step":
@@ -87,7 +91,7 @@ function describeChunk(chunk: RunkoChunk): string {
 }
 
 describe("RunkoChunk", () => {
-  it("covers all 31 UIMessageChunk variants exhaustively (docs/logic/orchestration/tech/single-ledger.md §5-2)", () => {
+  it("covers all 35 UIMessageChunk variants exhaustively (docs/logic/orchestration/tech/single-ledger.md §5-2)", () => {
     const chunks: RunkoChunk[] = [
       { type: "text-start", id: "t1" },
       { type: "text-delta", id: "t1", delta: "hi" },
@@ -126,6 +130,30 @@ describe("RunkoChunk", () => {
         data: { compactionId: "cmp_1", phase: "started", trigger: "auto" },
         transient: true,
       },
+      {
+        type: "data-subagent-progress",
+        id: "child_1",
+        data: {
+          callId: "call_sub_1",
+          childConversationId: "child_1",
+          agentName: "researcher",
+          phase: "running",
+          text: "reading files",
+        },
+        transient: true,
+      },
+      {
+        type: "data-subagent-ref",
+        id: "child_1",
+        data: {
+          callId: "call_sub_1",
+          childConversationId: "child_1",
+          agentName: "researcher",
+          status: "completed",
+          durationMs: 42,
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        },
+      },
       { type: "start-step" },
       { type: "finish-step" },
       { type: "start", messageId: "msg_1" },
@@ -162,6 +190,8 @@ describe("RunkoChunk", () => {
       "data-tool-progress:call_5:50%:transient=true",
       "data-tool-timing:call_1:true",
       "data-compaction-status:cmp_1:started:auto:transient=true",
+      "data-subagent-progress:child_1:running:researcher:transient=true",
+      "data-subagent-ref:child_1:completed:researcher",
       "start-step",
       "finish-step",
       "start:msg_1",
@@ -173,9 +203,9 @@ describe("RunkoChunk", () => {
 });
 
 /**
- * 穷尽 `RunkoDataParts` 的全部五个 data 部件名（docs/logic/orchestration/tech/single-ledger.md
- * §3.2：`tool-progress` 是 transient；`tool-timing` 是 chat 可观测性新增的
- * **持久**部件，与 `tool-progress` 相反——见 state.ts 头注释）。
+ * 穷尽 `RunkoDataParts` 的全部八个 data 部件名（docs/logic/orchestration/tech/single-ledger.md
+ * §3.2：`tool-progress`、`compaction-status`、`subagent-progress` 是 transient；
+ * `tool-timing`、`subagent-ref` 是持久部件——见 state.ts 头注释）。
  */
 function describeDataPartName(name: keyof RunkoDataParts): string {
   switch (name) {
@@ -191,15 +221,37 @@ function describeDataPartName(name: keyof RunkoDataParts): string {
       return "tool-timing";
     case "compaction-status":
       return "compaction-status";
+    case "subagent-progress":
+      return "subagent-progress";
+    case "subagent-ref":
+      return "subagent-ref";
     default:
       return assertNever(name);
   }
 }
 
 describe("RunkoDataParts", () => {
-  it("covers all six data part names exhaustively", () => {
-    const names: (keyof RunkoDataParts)[] = ["file-change", "plan-update", "error", "tool-progress", "tool-timing", "compaction-status"];
-    expect(names.map(describeDataPartName)).toEqual(["file-change", "plan-update", "error", "tool-progress", "tool-timing", "compaction-status"]);
+  it("covers all eight data part names exhaustively", () => {
+    const names: (keyof RunkoDataParts)[] = [
+      "file-change",
+      "plan-update",
+      "error",
+      "tool-progress",
+      "tool-timing",
+      "compaction-status",
+      "subagent-progress",
+      "subagent-ref",
+    ];
+    expect(names.map(describeDataPartName)).toEqual([
+      "file-change",
+      "plan-update",
+      "error",
+      "tool-progress",
+      "tool-timing",
+      "compaction-status",
+      "subagent-progress",
+      "subagent-ref",
+    ]);
   });
 });
 

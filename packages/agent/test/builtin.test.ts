@@ -9,9 +9,16 @@ import type {
   ConformanceCase,
   NodeRegistryConformanceSetup,
   PersistenceConformanceSetup,
+  SubagentLinkConformanceSetup,
   ToolTailConformanceSetup,
 } from "@runko/conformance";
-import { arbitrationCases, nodeRegistryCases, persistenceCases, toolTailCases } from "@runko/conformance";
+import {
+  arbitrationCases,
+  nodeRegistryCases,
+  persistenceCases,
+  subagentLinkCases,
+  toolTailCases,
+} from "@runko/conformance";
 import type { Frame } from "../src/index.js";
 import { inProcessArbitration, inProcessStream, memoryNodeRegistry, memoryPersistence } from "../src/index.js";
 
@@ -51,6 +58,14 @@ runCases<ToolTailConformanceSetup>("memoryPersistence · 工具收尾", toolTail
   const { tails } = memoryPersistence();
   if (tails === undefined) {throw new Error("memoryPersistence 应当带工具收尾记录");}
   return { tails };
+});
+
+runCases<SubagentLinkConformanceSetup>("memoryPersistence · 子代理关联", subagentLinkCases, () => {
+  const { subagents } = memoryPersistence();
+  if (subagents === undefined) {
+    throw new Error("memoryPersistence 应当带子代理关联记录");
+  }
+  return { subagents };
 });
 
 runCases<NodeRegistryConformanceSetup>("memoryNodeRegistry", nodeRegistryCases, () => {

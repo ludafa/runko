@@ -10,10 +10,11 @@
  * **实例级、不是模块级**：一个进程里可以有多个 `AgentRuntime`（多租户、测试并跑），
  * 模块级的 Map 会让它们互相踩。
  */
-import type { CallOutcome, HandedOverCall, RunkoChunk } from "@runko/core";
+import type { CallOutcome, HandedOverCall, RunkoChunk, SubagentHitlPolicy } from "@runko/core";
 import type { HumanDecision, JsonValue, Settlement } from "@runko/core";
 
 import type { Grant, Takeover } from "../arbitration.js";
+import type { SubagentLink } from "../persistence.js";
 import type { TurnInput, TurnPhase, TurnStatus } from "../types.js";
 import type { SuspendReason } from "./reasons.js";
 
@@ -51,6 +52,20 @@ export interface ReviewPendingEntry extends PendingEntry<HumanDecision> {
 
 export interface QuestionPendingEntry extends PendingEntry<AskUserOutcome> {
   question: string;
+}
+
+/** 一次内存窗口等待子代理的结局。 */
+export type SubagentWaitOutcome =
+  | { outcome: "settled"; links: SubagentLink[] }
+  | { outcome: "suspended"; reason: SuspendReason }
+  | { outcome: "aborted" };
+
+/** 挂载在 `ActiveTurn` 上的子代理等待项，用于在停止或交权时即时解开 promise。 */
+export interface PendingSubagentWait {
+  childIds: string[];
+  resolve: (outcome: SubagentWaitOutcome) => void;
+  timer: ReturnType<typeof setTimeout> | undefined;
+  settled: boolean;
 }
 
 export interface ActiveTurn {
@@ -94,6 +109,13 @@ export interface ActiveTurn {
   steersDelivered: number;
   pendingReviews: Map<string, ReviewPendingEntry>;
   pendingQuestions: Map<string, QuestionPendingEntry>;
+  /** 正在内存窗口内等待子代理完成的等待项集合，与等人项严格分开。 */
+  pendingSubagentWaits: Set<PendingSubagentWait>;
+  /** 当前轮内连续调用 `list-agents` 的次数；调用任意其他工具时清零。 */
+  consecutiveListAgentCalls: number;
+  /** 若本轮属于子会话，缓存其关联行与生效的 HITL 策略，供人在回路桥按策略冒泡。 */
+  subagentLink?: SubagentLink;
+  subagentHitl?: SubagentHitlPolicy;
   /**
    * 这一轮已决定[挂起](../../../../docs/terms.md)（及理由）。一旦设上就不再撤：
    *
@@ -122,7 +144,13 @@ export interface ActiveTurn {
    * 没有它就是普通轮。恢复轮不追加用户消息、调的是 `session.settleAndRun`、收尾从被改写的那条
    * 开始落盘——见[挂起与恢复 · 技术方案](../../../../docs/logic/orchestration/tech/suspend-resume.md) §5.8。
    */
-  resume?: { callId: string; settlement: Settlement; also?: { callId: string; outcome: CallOutcome }[] };
+  resume?: {
+    callId: string;
+    settlement: Settlement;
+    also?: { callId: string; outcome: CallOutcome }[];
+    /** 由 `SubagentLinkStore` 结清的子代理调用关联，供收尾时同步持久引用与 `subagentUsage`。 */
+    subagentLinks?: { callId: string; links: SubagentLink[] }[];
+  };
   /**
    * 这是一轮**接着跑**：上一轮在模型输出段或两步之间[交权](../../../../docs/terms.md)了，账本末尾是用户消息或
    * 工具结果，这一轮不追加任何消息、直接调模型（core 的 `continueTurn`）。
@@ -216,6 +244,8 @@ export function createActiveTurn(opts: {
     steersDelivered: 0,
     pendingReviews: new Map(),
     pendingQuestions: new Map(),
+    pendingSubagentWaits: new Set(),
+    consecutiveListAgentCalls: 0,
     suspending: undefined,
     decisionWrites: [],
     input: opts.input,

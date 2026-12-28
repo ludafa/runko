@@ -1,13 +1,13 @@
 /**
- * 六个集合的文档形状，以及**唯一一处需要小心的类型边界**：BSON ↔ JSON。
+ * 七个集合的文档形状，以及**唯一一处需要小心的类型边界**：BSON ↔ JSON。
  *
  * 集合名固定：`agent_ledger` / `agent_decisions` / `agent_queue` / `agent_tool_tails` /
- * `agent_leases` / `agent_nodes`。理由同 SQL 那几家——要隔离请用**另一个 database**
+ * `agent_subagent_links` / `agent_leases` / `agent_nodes`。理由同 SQL 那几家——要隔离请用**另一个 database**
  * （Mongo 里那是一等公民，比表名前缀干净得多）。
  *
  * 它们分属三样宿主能力，**装配时各传各的**，只是恰好住在同一个 database 里：
- * - 账本、裁决、[待发队列](../../../docs/terms.md)、[工具收尾](../../../docs/terms.md)归
- *   [持久化](../../../docs/host/contract/features/persistence.md)；
+ * - 账本、裁决、[待发队列](../../../docs/terms.md)、[工具收尾](../../../docs/terms.md)、
+ *   [子代理](../../../docs/terms.md)关联归[持久化](../../../docs/host/contract/features/persistence.md)；
  * - 租约归[归属仲裁](../../../docs/terms.md)，交接预留与待接手也记在租约文档上；
  * - `agent_nodes` 是[节点登记表](../../../docs/terms.md)。
  */
@@ -19,6 +19,7 @@ export const QUEUE_COLLECTION = "agent_queue";
 export const LEASES_COLLECTION = "agent_leases";
 export const NODES_COLLECTION = "agent_nodes";
 export const TAILS_COLLECTION = "agent_tool_tails";
+export const SUBAGENT_LINKS_COLLECTION = "agent_subagent_links";
 
 /**
  * [账本](../../../docs/terms.md)文档。
@@ -137,6 +138,29 @@ export interface ToolTailDoc {
   settledAt: number | null;
   /** 持有者要求停止。 */
   stopRequested: boolean;
+}
+
+/**
+ * [子代理](../../../docs/terms.md)父子会话关联文档。
+ *
+ * 用显式 `childConversationId` 配合唯一索引（由 `migrate()` 建），
+ * 热查询再建三条复合索引覆盖 `parentCall`、`listByParent`、`countActiveByRoot`。
+ */
+export interface SubagentLinkDoc {
+  childConversationId: string;
+  parentConversationId: string;
+  rootConversationId: string;
+  parentCallId: string;
+  agentName: string;
+  depth: number;
+  status: string;
+  /** `SubagentEscalation`。`null` = 无待父代答的问题。 */
+  escalation: JsonValue | null;
+  /** `Usage`。`null` = 尚未汇总用量。 */
+  usage: JsonValue | null;
+  summary: string | null;
+  createdAt: number;
+  settledAt: number | null;
 }
 
 /**

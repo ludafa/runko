@@ -45,11 +45,21 @@
  * （`WORKSPACE_EXCLUSIVITY_MESSAGE`），正确性由运行时兜底，类型层的这点不精确
  * 只是体验上少了一次编译期报错，不影响功能正确性。
  */
-import type { AgentDefinition, BuiltinToolName, DerivedDataCollector, RunkoExec, RunkoFS, SessionReadState, Tool } from "@runko/core";
+import type {
+  AgentDefinition,
+  BuiltinToolName,
+  ChildSessionFactory,
+  ChildSessionFactoryArgs,
+  DerivedDataCollector,
+  RunkoExec,
+  RunkoFS,
+  SessionReadState,
+  Tool,
+} from "@runko/core";
 import { createDerivedDataCollector, createSession as createCoreSession, createSessionReadState } from "@runko/core";
 import type { Session as CoreSession, SessionOptions as CoreSessionOptions } from "@runko/core";
 import type { FileChange, FileToolName } from "@runko/virtual-fs";
-import { createFileTools, MemoryFS } from "@runko/virtual-fs";
+import { createFileTools, MemoryFS, OverlayFS } from "@runko/virtual-fs";
 
 /** sdk 门面版 `Session`：与 core 的原始 `Session` 完全一致，只是 `fs` 保留调用方传入的具体类型。 */
 export type Session<F extends RunkoFS = RunkoFS> = Omit<CoreSession, "fs"> & { readonly fs: F };
@@ -112,6 +122,47 @@ function withDefaultFs(opts: CoreSessionOptions): CoreSessionOptions {
 
 // ---- 重载：fs 具体类型的保留（见本文件头"fs 的具体类型保留"一节） ----
 
+/**
+ * 从子代理继承的 `tools` 里剥离绑定在父会话 `readState` / `derivedData` 上的默认文件工具实例，
+ * 避免子会话继承父会话的可变存储引用或绕过自身 `builtinTools` 裁剪。
+ */
+function stripParentDefaultFileTools(
+  tools: Record<string, Tool> | undefined,
+  parentDefaultFileTools: Record<string, Tool>,
+): Record<string, Tool> | undefined {
+  if (tools === undefined) {return undefined;}
+  const filtered: Record<string, Tool> = {};
+  for (const [name, tool] of Object.entries(tools)) {
+    if (parentDefaultFileTools[name] === tool) {continue;}
+    filtered[name] = tool;
+  }
+  return filtered;
+}
+
+/**
+ * 为轻档子会话装配独立默认文件工具，并在 `workspaceMode === "overlay"` 时
+ * 用 `new OverlayFS(parentFs)` 零拷贝包装父工作区。
+ */
+function createDefaultChildSessionFactory(parentDefaultFileTools: Record<string, Tool>): ChildSessionFactory {
+  const factory: ChildSessionFactory = (args: ChildSessionFactoryArgs): CoreSession => {
+    const { workspace: _workspace, ...restOptions } = args.options;
+    const childFs =
+      restOptions.fs ??
+      (args.workspaceMode === "overlay" ? new OverlayFS(args.parentFs) : args.parentFs);
+    const strippedTools = stripParentDefaultFileTools(args.agent.tools, parentDefaultFileTools);
+    const childAgent: AgentDefinition = {
+      ...args.agent,
+      ...(strippedTools === undefined ? {} : { tools: strippedTools }),
+    };
+    return createSession(childAgent, {
+      ...restOptions,
+      fs: childFs,
+      createChildSession: restOptions.createChildSession ?? factory,
+    });
+  };
+  return factory;
+}
+
 export function createSession<F extends RunkoFS>(
   agent: AgentDefinition,
   opts: Omit<CoreSessionOptions, "fs" | "workspace"> & { fs: F },
@@ -125,9 +176,15 @@ export function createSession(agent: AgentDefinition, opts: CoreSessionOptions =
   const readState = opts.readState ?? createSessionReadState();
   const derivedData = opts.derivedData ?? createDerivedDataCollector();
 
-  const tools: Record<string, Tool> = { ...buildDefaultFileTools(agent, readState, derivedData), ...(agent.tools ?? {}) };
+  const defaultFileTools = buildDefaultFileTools(agent, readState, derivedData);
+  const tools: Record<string, Tool> = { ...defaultFileTools, ...(agent.tools ?? {}) };
   const assembledAgent: AgentDefinition = { ...agent, tools };
 
-  const coreOpts = withDefaultFs({ ...opts, readState, derivedData });
+  const coreOpts = withDefaultFs({
+    ...opts,
+    readState,
+    derivedData,
+    createChildSession: opts.createChildSession ?? createDefaultChildSessionFactory(defaultFileTools),
+  });
   return createCoreSession(assembledAgent, coreOpts);
 }
