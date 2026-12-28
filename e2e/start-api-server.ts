@@ -50,6 +50,40 @@ function buildModelEnv(): Record<string, string> {
   };
 }
 
+function buildSubagentEnv(): Record<string, string> {
+  const defaultSubagents =
+    process.env.E2E_DEFAULT_SUBAGENTS?.trim() ||
+    process.env.RUNKO_DEFAULT_SUBAGENTS?.trim() ||
+    '';
+  const maxDepth =
+    process.env.E2E_SUBAGENT_MAX_DEPTH?.trim() ||
+    process.env.RUNKO_SUBAGENT_MAX_DEPTH?.trim() ||
+    '';
+  const maxConcurrent =
+    process.env.E2E_SUBAGENT_MAX_CONCURRENT?.trim() ||
+    process.env.RUNKO_SUBAGENT_MAX_CONCURRENT?.trim() ||
+    '';
+  const demoDelayMs =
+    process.env.E2E_DEMO_DELAY_MS?.trim() ||
+    process.env.CHAT_DEMO_DELAY_MS?.trim() ||
+    '';
+
+  const env: Record<string, string> = {
+    // 默认置空，确保 T0 未配置场景不会意外继承宿主 shell 的开启开关。
+    RUNKO_DEFAULT_SUBAGENTS: defaultSubagents,
+  };
+  if (maxDepth.length > 0) {
+    env.RUNKO_SUBAGENT_MAX_DEPTH = maxDepth;
+  }
+  if (maxConcurrent.length > 0) {
+    env.RUNKO_SUBAGENT_MAX_CONCURRENT = maxConcurrent;
+  }
+  if (demoDelayMs.length > 0) {
+    env.CHAT_DEMO_DELAY_MS = demoDelayMs;
+  }
+  return env;
+}
+
 async function main(): Promise<void> {
   const { dbPath, ownedTempDir } = resolveDatabasePath();
   const serverPort = process.env.SERVER_PORT?.trim() || '4390';
@@ -83,6 +117,7 @@ async function main(): Promise<void> {
     EXA_API_KEY: '',
     REDIS_URL: '',
     ...buildModelEnv(),
+    ...buildSubagentEnv(),
   };
 
   const child = spawn(
