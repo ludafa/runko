@@ -4,6 +4,11 @@ import { logger } from '@runko-chat/shared/logger';
 import { app, injectWebSocket } from './app.js';
 import { db, flavor } from './db/instance.js';
 import { migrateDatabase } from './db/migrate.js';
+import {
+  DEV_USER_EMAIL,
+  ensureDevUser,
+  isDevAutoLoginEnabled,
+} from './dev-auth.js';
 import { logPushStartup } from './push/vapid.js';
 import { chatRuntime, chatStream, nodeOffline } from './routes/chat.js';
 
@@ -13,6 +18,21 @@ const LOG_SCOPE = 'server';
 // 单进程，不会有两个人同时建表。Postgres 不在这里建（多副本会撞在一起），要显式跑 `db:migrate`。
 if (flavor === 'sqlite') {
   await migrateDatabase(db, flavor, logger);
+}
+
+if (isDevAutoLoginEnabled()) {
+  try {
+    await ensureDevUser(db, flavor);
+    logger.warn(
+      LOG_SCOPE,
+      'dev auto-login enabled; unauthenticated requests act as local dev user',
+      { email: DEV_USER_EMAIL },
+    );
+  } catch (error) {
+    logger.error(LOG_SCOPE, 'failed to seed dev auto-login user, continuing', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 // 推送通知（docs/ingress/tech/push-notification.md §6.5）：把「开没开、开了哪几类」摊在

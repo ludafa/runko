@@ -1,8 +1,23 @@
 import { Hono } from 'hono';
 
 import { auth } from '../auth.js';
+import { db, flavor } from '../db/instance.js';
+import { getDevSession, isDevAutoLoginEnabled } from '../dev-auth.js';
 
 const authApp = new Hono();
+
+authApp.get('/api/auth/get-session', async (c) => {
+  if (isDevAutoLoginEnabled()) {
+    const existing = await auth.api.getSession({
+      headers: c.req.raw.headers,
+    });
+    if (existing !== null) {
+      return c.json(existing);
+    }
+    return c.json(await getDevSession(db, flavor));
+  }
+  return auth.handler(c.req.raw);
+});
 
 authApp.on(['POST', 'GET'], '/api/auth/*', (c) => auth.handler(c.req.raw));
 
