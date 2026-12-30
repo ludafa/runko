@@ -138,9 +138,27 @@ class FakeServer {
   private readonly messagesById = new Map<string, ChatReplayFrame[]>();
   private readonly subagentsById = new Map<string, SubagentSummary[]>();
   private readonly openStreams: ControlledSseStream[] = [];
+  private readonly streamAttempts = new Map<string, number>();
+  private streamHandler?: (
+    conversationId: string,
+    after: number,
+    stream: ControlledSseStream,
+    attempt: number,
+  ) => void;
 
   constructor() {
     this.conversations.set(PARENT_ID, makeConversation(PARENT_ID));
+  }
+
+  setStreamHandler(
+    handler: (
+      conversationId: string,
+      after: number,
+      stream: ControlledSseStream,
+      attempt: number,
+    ) => void,
+  ): void {
+    this.streamHandler = handler;
   }
 
   setConversation(conversation: Conversation): void {
@@ -235,9 +253,17 @@ class FakeServer {
       path,
     );
     if (method === 'GET' && streamMatch !== null) {
+      const id = decodeURIComponent(streamMatch[1] ?? '');
+      const after = Number(parsedUrl.searchParams.get('after') ?? '0');
+      const attempt = (this.streamAttempts.get(id) ?? 0) + 1;
+      this.streamAttempts.set(id, attempt);
       const stream = createControlledSseStream();
       this.openStreams.push(stream);
-      stream.push({ turnActive: false });
+      if (this.streamHandler !== undefined) {
+        this.streamHandler(id, after, stream, attempt);
+      } else {
+        stream.push({ turnActive: false });
+      }
       init?.signal?.addEventListener('abort', () => {
         stream.close();
       });
@@ -766,5 +792,192 @@ describe('subagent UI black-box interactions', () => {
     expect(subagentTokens).toHaveTextContent(
       '3,500 tokens（输入 3,000 · 输出 500）',
     );
+  });
+
+  it('auto-reopens stream when suspended subagents settle and clears waiting UI without reload', async () => {
+    const childA = 'child-auto-a';
+    const childB = 'child-auto-b';
+    const waitCallId = 'call-wait-auto';
+
+    server.setConversation(
+      makeConversation(PARENT_ID, { turnInProgress: false }),
+    );
+    server.setMessages(PARENT_ID, [
+      { id: 'u-1', role: 'user', parts: [{ type: 'text', text: '并行调研' }] },
+      {
+        id: 'a-1',
+        role: 'assistant',
+        parts: [
+          { type: 'step-start' },
+          {
+            type: 'tool-wait-agent',
+            toolCallId: waitCallId,
+            state: 'input-available',
+            input: { agentIds: [childA, childB] },
+          },
+          {
+            type: 'data-subagent-ref',
+            id: childA,
+            data: {
+              callId: waitCallId,
+              childConversationId: childA,
+              agentName: 'research',
+              status: 'running',
+            },
+          },
+          {
+            type: 'data-subagent-ref',
+            id: childB,
+            data: {
+              callId: waitCallId,
+              childConversationId: childB,
+              agentName: 'research',
+              status: 'running',
+            },
+          },
+        ],
+        metadata: {
+          turn: 1,
+          status: 'suspended',
+          suspended: { callIds: [waitCallId], reason: 'awaiting-subagent' },
+        },
+      },
+    ]);
+    server.setSubagents(PARENT_ID, [
+      makeSummary({
+        childConversationId: childA,
+        parentCallId: waitCallId,
+        agentName: 'research',
+        status: 'running',
+        summary: undefined,
+        settledAt: undefined,
+      }),
+      makeSummary({
+        childConversationId: childB,
+        parentCallId: waitCallId,
+        agentName: 'research',
+        status: 'running',
+        summary: undefined,
+        settledAt: undefined,
+      }),
+    ]);
+
+    server.setStreamHandler((id, after, stream, attempt) => {
+      if (id !== PARENT_ID) {
+        stream.push({ turnActive: false });
+        stream.close();
+        return;
+      }
+      if (attempt === 1) {
+        // 真实服务端行为：父轮已挂起，回 turnActive: false 后立即关流。
+        stream.push({ turnActive: false });
+        stream.close();
+        return;
+      }
+      expect(after).toBe(2);
+      stream.push({
+        seq: 3,
+        message: {
+          id: 'a-1',
+          role: 'assistant',
+          parts: [
+            { type: 'step-start' },
+            {
+              type: 'tool-wait-agent',
+              toolCallId: waitCallId,
+              state: 'output-available',
+              input: { agentIds: [childA, childB] },
+              output: { agents: [] },
+            },
+            {
+              type: 'data-subagent-ref',
+              id: childA,
+              data: {
+                callId: waitCallId,
+                childConversationId: childA,
+                agentName: 'research',
+                status: 'completed',
+              },
+            },
+            {
+              type: 'data-subagent-ref',
+              id: childB,
+              data: {
+                callId: waitCallId,
+                childConversationId: childB,
+                agentName: 'research',
+                status: 'completed',
+              },
+            },
+          ],
+          metadata: {
+            turn: 1,
+            status: 'suspended',
+            suspended: { callIds: [waitCallId], reason: 'awaiting-subagent' },
+          },
+        },
+      });
+      stream.push({
+        seq: 4,
+        message: {
+          id: 'a-2',
+          role: 'assistant',
+          parts: [
+            { type: 'step-start' },
+            { type: 'text', text: '汇总报告已完成。', state: 'done' },
+          ],
+          metadata: {
+            turn: 2,
+            status: 'completed',
+            usage: { totalTokens: 88 },
+          },
+        },
+      });
+      stream.push({ turnActive: false });
+      stream.close();
+    });
+
+    renderConversationPage();
+
+    expect(await screen.findByTestId('waiting-for-subagent')).toBeVisible();
+    expect(screen.getByTestId('turn-suspended-subagent-bar')).toBeVisible();
+
+    // 模拟 2 个子代理完成，下一次 /subagents 轮询即会触发 followSubagentResume()。
+    server.setSubagents(PARENT_ID, [
+      makeSummary({
+        childConversationId: childA,
+        parentCallId: waitCallId,
+        agentName: 'research',
+        status: 'completed',
+        summary: 'A 完成',
+        settledAt: 5_000,
+      }),
+      makeSummary({
+        childConversationId: childB,
+        parentCallId: waitCallId,
+        agentName: 'research',
+        status: 'completed',
+        summary: 'B 完成',
+        settledAt: 5_100,
+      }),
+    ]);
+
+    expect(
+      await screen.findByText('汇总报告已完成。', {}, { timeout: 4000 }),
+    ).toBeVisible();
+    await waitFor(() => {
+      expect(screen.queryByTestId('waiting-for-subagent')).toBeNull();
+      expect(screen.queryByTestId('turn-suspended-subagent-bar')).toBeNull();
+    });
+    expect(screen.getByTestId('turn-resumed-note')).toHaveTextContent(
+      '在这里等待子代理挂起过，完成后已接着跑。',
+    );
+    const cards = screen.getAllByTestId('subagent-card');
+    expect(cards).toHaveLength(2);
+    for (const card of cards) {
+      expect(
+        within(card).getByTestId('subagent-card-status'),
+      ).toHaveTextContent('已完成');
+    }
   });
 });

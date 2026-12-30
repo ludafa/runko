@@ -278,6 +278,9 @@ export function MessageEntry({
   const waitingHuman =
     message.metadata?.status === 'suspended' &&
     suspendedCallIds.some((callId) => waitingCallIds.has(callId));
+  const isSubagentSuspension =
+    waitingSubagent ||
+    message.metadata?.suspended?.reason === 'awaiting-subagent';
 
   const turnEndNode =
     message.metadata?.status === undefined ? null
@@ -295,7 +298,7 @@ export function MessageEntry({
       // 这一轮的尾部会是一片空白。恢复那一轮改写了这条消息之后，它就不再在等了。
       <TurnSuspendedBar
         waiting={waitingSubagent || waitingHuman}
-        kind={waitingSubagent ? 'subagent' : 'human'}
+        kind={isSubagentSuspension ? 'subagent' : 'human'}
       />
     : message.metadata.status === 'handed-over' ?
       // [已交权](../../../../../../docs/terms.md)不是中断，也不是失败——这一轮由接手节点接着

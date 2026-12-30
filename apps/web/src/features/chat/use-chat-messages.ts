@@ -221,6 +221,8 @@ export interface UseChatMessagesResult {
   waitingCallIds: ReadonlySet<string>;
   /** 挂起之后仍在等待子代理完成的调用（`spawn-agent` / `wait-agent`）。 */
   waitingSubagentCallIds: ReadonlySet<string>;
+  /** 挂起等待子代理且当前直播流关闭时，取消待发探测定时器并立即重开一次 tail 以接住自动恢复。 */
+  followSubagentResume: () => void;
   /** 末尾未结清 assistant 消息是否存在悬空 `spawn-agent` / `wait-agent` 调用。 */
   hasDanglingSubagentWait: boolean;
   /** 来自直播瞬态 `data-subagent-progress` 帧的实时子代理进度（不污染持久账本）。 */
@@ -254,6 +256,14 @@ const TAIL_RECONNECT_MAX_ATTEMPTS = 5;
 const FAST_RECONNECT_INTERVAL_MS = 250;
 /** 快速重连最多试这么久；用完了还没连上，退回原有的指数退避（从头计数）。 */
 const FAST_RECONNECT_WINDOW_MS = 10_000;
+
+/**
+ * 挂起等待子代理（`suspended` + `awaiting-subagent`）期间，直播流正常关闭后探测服务端
+ * 是否已自动唤醒父轮的间隔。正常关流不设最大次数上限（子代理合法运行可达 15–30 分钟）。
+ */
+const SUBAGENT_RESUME_PROBE_INTERVAL_MS = 2000;
+/** 子代理恢复探测遇到网络错误或服务重启时的退避封顶。 */
+const SUBAGENT_RESUME_PROBE_MAX_BACKOFF_MS = 16_000;
 
 function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'AbortError';
@@ -360,6 +370,12 @@ export function useChatMessages(
   const hasSeenSubagentRef = useRef(false);
 
   const turnInProgressRef = useRef(initialTurnInProgress);
+  const waitingSubagentCallIdsRef = useRef<ReadonlySet<string>>(new Set());
+  const tailOpenRef = useRef(false);
+  const subagentProbeTimeoutRef = useRef<
+    ReturnType<typeof setTimeout> | undefined
+  >(undefined);
+  const subagentProbeErrorAttemptRef = useRef(0);
   /** `queuedMessages` 的 ref 镜像——`MessageLedger` 的 `onTurnEnd` 回调（构造时闭包捕获，见下）要在轮收尾的那一刻读到**当下**的队列长度，不能读被闭包冻住的那一份。 */
   const queuedMessagesRef = useRef(initialQueuedMessages);
   const nextEchoIdRef = useRef(0);
@@ -467,6 +483,8 @@ export function useChatMessages(
     initializedRef.current = true;
     const ledger = new MessageLedger(
       (nextMessages) => {
+        waitingSubagentCallIdsRef.current =
+          findWaitingSubagentCallIds(nextMessages);
         setMessages(nextMessages);
       },
       (metadata) => {
@@ -696,6 +714,11 @@ export function useChatMessages(
   const openTailRef = useRef<() => void>(() => undefined);
 
   function startTail(): void {
+    if (subagentProbeTimeoutRef.current !== undefined) {
+      clearTimeout(subagentProbeTimeoutRef.current);
+      subagentProbeTimeoutRef.current = undefined;
+    }
+
     // `maybeReconnect()` 判定要重连时已经置真——见 `discardDraftOnNextReconnectRef`
     // 的注释：这里在真正（重）开连接、接住新连接的帧之前丢一次手上的草稿。
     if (discardDraftOnNextReconnectRef.current) {
@@ -706,14 +729,48 @@ export function useChatMessages(
     tailAbortRef.current?.abort();
     const controller = new AbortController();
     tailAbortRef.current = controller;
+    tailOpenRef.current = true;
 
-    function maybeReconnect(): void {
+    function scheduleSubagentResumeProbe(hadError: boolean): void {
+      if (subagentProbeTimeoutRef.current !== undefined) {
+        return;
+      }
+      const delay =
+        hadError ?
+          Math.min(
+            SUBAGENT_RESUME_PROBE_INTERVAL_MS *
+              2 ** subagentProbeErrorAttemptRef.current,
+            SUBAGENT_RESUME_PROBE_MAX_BACKOFF_MS,
+          )
+        : SUBAGENT_RESUME_PROBE_INTERVAL_MS;
+      if (hadError) {
+        subagentProbeErrorAttemptRef.current += 1;
+      } else {
+        subagentProbeErrorAttemptRef.current = 0;
+      }
+      subagentProbeTimeoutRef.current = setTimeout(() => {
+        subagentProbeTimeoutRef.current = undefined;
+        if (
+          turnInProgressRef.current ||
+          tailOpenRef.current ||
+          waitingSubagentCallIdsRef.current.size === 0
+        ) {
+          return;
+        }
+        openTailRef.current();
+      }, delay);
+    }
+
+    function maybeReconnect(hadError: boolean): void {
       // 主动停掉的（卸载/取消/被新连接顶替）——绝不自动重连
       if (controller.signal.aborted) {
         return;
       }
-      // 那一轮已经结束了——安静收工，没有什么要追的
+      // 那一轮已经结束了——若仍挂起在等子代理，按固定间隔探测服务端自动恢复；否则收工
       if (!turnInProgressRef.current) {
+        if (waitingSubagentCallIdsRef.current.size > 0) {
+          scheduleSubagentResumeProbe(hadError);
+        }
         return;
       }
 
@@ -754,6 +811,7 @@ export function useChatMessages(
       if (!receivedFirstFrame) {
         receivedFirstFrame = true;
         fastReconnectDeadlineRef.current = undefined;
+        subagentProbeErrorAttemptRef.current = 0;
       }
       applyFrame(frame);
     }
@@ -766,9 +824,15 @@ export function useChatMessages(
       controller.signal,
     )
       .then(() => {
-        maybeReconnect(); // 流关了——可能是这一轮跑完了（上面会直接 return），也可能是服务端抽了一下
+        if (tailAbortRef.current === controller) {
+          tailOpenRef.current = false;
+        }
+        maybeReconnect(false); // 流关了——可能是这一轮跑完了（上面会直接 return），也可能是服务端抽了一下
       })
       .catch((tailError: unknown) => {
+        if (tailAbortRef.current === controller) {
+          tailOpenRef.current = false;
+        }
         // 主动取消/卸载/被顶替，不是掉线
         if (isAbortError(tailError)) {
           return;
@@ -783,7 +847,7 @@ export function useChatMessages(
           fastReconnectDeadlineRef.current =
             Date.now() + FAST_RECONNECT_WINDOW_MS;
         }
-        maybeReconnect();
+        maybeReconnect(true);
       });
   }
 
@@ -806,12 +870,62 @@ export function useChatMessages(
     openTail();
     return () => {
       tailAbortRef.current?.abort();
+      tailOpenRef.current = false;
       if (reconnectTimeoutRef.current !== undefined) {
         clearTimeout(reconnectTimeoutRef.current);
         reconnectTimeoutRef.current = undefined;
       }
+      if (subagentProbeTimeoutRef.current !== undefined) {
+        clearTimeout(subagentProbeTimeoutRef.current);
+        subagentProbeTimeoutRef.current = undefined;
+      }
     };
   }, [conversationId, openTail, transport]);
+
+  // 兜底覆盖「流先关闭、React 才把 `waitingSubagentCallIds` 提交为非空」的时序窗口；
+  // 一旦不再挂起或进入 streaming，立即清理挂起的探测定时器。
+  useEffect(() => {
+    waitingSubagentCallIdsRef.current = waitingSubagentCallIds;
+    if (waitingSubagentCallIds.size === 0 || status === 'streaming') {
+      if (subagentProbeTimeoutRef.current !== undefined) {
+        clearTimeout(subagentProbeTimeoutRef.current);
+        subagentProbeTimeoutRef.current = undefined;
+      }
+      return;
+    }
+    if (
+      !turnInProgressRef.current &&
+      !tailOpenRef.current &&
+      subagentProbeTimeoutRef.current === undefined
+    ) {
+      subagentProbeTimeoutRef.current = setTimeout(() => {
+        subagentProbeTimeoutRef.current = undefined;
+        if (
+          turnInProgressRef.current ||
+          tailOpenRef.current ||
+          waitingSubagentCallIdsRef.current.size === 0
+        ) {
+          return;
+        }
+        openTailRef.current();
+      }, SUBAGENT_RESUME_PROBE_INTERVAL_MS);
+    }
+  }, [waitingSubagentCallIds, status]);
+
+  const followSubagentResume = useCallback(() => {
+    if (
+      turnInProgressRef.current ||
+      tailOpenRef.current ||
+      waitingSubagentCallIdsRef.current.size === 0
+    ) {
+      return;
+    }
+    if (subagentProbeTimeoutRef.current !== undefined) {
+      clearTimeout(subagentProbeTimeoutRef.current);
+      subagentProbeTimeoutRef.current = undefined;
+    }
+    openTail();
+  }, [openTail]);
 
   const compactConversation = useCallback(
     (opts?: CompactCommand) => {
@@ -871,7 +985,10 @@ export function useChatMessages(
         return;
       }
 
-      if (!turnInProgressRef.current && waitingCallIds.size > 0) {
+      if (
+        !turnInProgressRef.current &&
+        (waitingCallIds.size > 0 || waitingSubagentCallIds.size > 0)
+      ) {
         // [挂起](../../../../../docs/terms.md)中：服务端不会起轮，只会把它放进待发队列
         // （docs/ingress/tech/chat-webapp.md §6.2 ⑤）。所以没有「起新一轮」的乐观回显，也谈不上
         // 插话。发完重开一次 tail 取回队列快照：直播流此刻关着，服务端广播的那帧收不到。
@@ -1015,6 +1132,7 @@ export function useChatMessages(
       openTail,
       messages.length,
       waitingCallIds,
+      waitingSubagentCallIds,
       compactConversation,
     ],
   );
@@ -1277,6 +1395,7 @@ export function useChatMessages(
       submittingCallIds: effectiveSubmittingCallIds,
       waitingCallIds,
       waitingSubagentCallIds,
+      followSubagentResume,
       hasDanglingSubagentWait,
       subagentProgressById,
       subagentRefreshVersion,
@@ -1304,6 +1423,7 @@ export function useChatMessages(
       effectiveSubmittingCallIds,
       waitingCallIds,
       waitingSubagentCallIds,
+      followSubagentResume,
       hasDanglingSubagentWait,
       subagentProgressById,
       subagentRefreshVersion,

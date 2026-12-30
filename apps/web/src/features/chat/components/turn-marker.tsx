@@ -56,7 +56,9 @@ export function TurnSuspendedBar({
         className="text-muted-foreground mb-2 text-xs"
         data-testid="turn-resumed-note"
       >
-        在这里挂起过，答复之后已接着跑。
+        {kind === 'subagent' ?
+          '在这里等待子代理挂起过，完成后已接着跑。'
+        : '在这里挂起过，答复之后已接着跑。'}
       </p>
     );
   }

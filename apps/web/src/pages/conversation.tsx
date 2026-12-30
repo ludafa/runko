@@ -293,6 +293,52 @@ function ConversationTimeline({
     };
   }, [conversationId, hasActiveSubagents]);
 
+  const prevSubagentStatusRef = useRef<
+    Map<string, SubagentSummary['status']> | undefined
+  >(undefined);
+  const { followSubagentResume, waitingSubagentCallIds } = chat;
+  const waitingSubagentCount = waitingSubagentCallIds.size;
+
+  useEffect(() => {
+    const nextMap = new Map<string, SubagentSummary['status']>();
+    let activeCount = 0;
+    for (const s of subagents) {
+      nextMap.set(s.childConversationId, s.status);
+      if (isActiveSubagentStatus(s.status)) {
+        activeCount += 1;
+      }
+    }
+    const prevMap = prevSubagentStatusRef.current;
+    prevSubagentStatusRef.current = nextMap;
+    if (prevMap === undefined) {
+      return;
+    }
+    let prevActiveCount = 0;
+    let shouldFollow = false;
+    for (const [id, prevStatus] of prevMap.entries()) {
+      if (isActiveSubagentStatus(prevStatus)) {
+        prevActiveCount += 1;
+      }
+      const nextStatus = nextMap.get(id);
+      if (
+        isActiveSubagentStatus(prevStatus) &&
+        nextStatus !== undefined &&
+        (nextStatus === 'completed' ||
+          nextStatus === 'failed' ||
+          nextStatus === 'aborted' ||
+          nextStatus === 'awaiting-parent')
+      ) {
+        shouldFollow = true;
+      }
+    }
+    if (prevActiveCount > 0 && activeCount === 0) {
+      shouldFollow = true;
+    }
+    if (shouldFollow && waitingSubagentCount > 0) {
+      followSubagentResume();
+    }
+  }, [subagents, waitingSubagentCount, followSubagentResume]);
+
   const openSubagentCard =
     openSubagentDrawerId !== undefined ?
       subagentCardsById.get(openSubagentDrawerId)

@@ -18,6 +18,7 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { TimelineView } from '../components/timeline-view';
+import { TurnSuspendedBar } from '../components/turn-marker';
 import { MessageLedger } from '../materialize';
 import type { ChatReplayFrame, QueuedMessage } from '../schema';
 import { findWaitingCallIds } from '../timeline';
@@ -99,6 +100,7 @@ function queuedMessage(id: string, text: string): QueuedMessage {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -584,6 +586,238 @@ describe('useChatMessages：挂起（§6.2 ③ ⑤）', () => {
       expect([...result.current.waitingCallIds]).toEqual(['call-x']);
     });
     stream.close();
+  });
+});
+
+function pendingWaitAgent(callId: string, agentIds: string[]): Part {
+  return {
+    type: 'tool-wait-agent',
+    toolCallId: callId,
+    state: 'input-available',
+    input: { agentIds },
+  };
+}
+
+function settledWaitAgent(callId: string, agentIds: string[]): Part {
+  return {
+    type: 'tool-wait-agent',
+    toolCallId: callId,
+    state: 'output-available',
+    input: { agentIds },
+    output: {
+      agents: agentIds.map((agentId) => ({
+        agentId,
+        agent: 'research',
+        status: 'completed',
+        summary: '已完成',
+      })),
+    },
+  };
+}
+
+function suspendedSubagentMessage(
+  parts: Part[],
+  callIds: string[],
+  id = 'a1',
+): RunkoUIMessage {
+  return {
+    id,
+    role: 'assistant',
+    parts: [{ type: 'step-start' }, ...parts],
+    metadata: {
+      turn: 1,
+      usage: {},
+      status: 'suspended',
+      suspended: { callIds, reason: 'awaiting-subagent' },
+    },
+  };
+}
+
+const suspendedSubagentHistory: ChatReplayFrame[] = [
+  { seq: 1, message: userMessage('u1', '调研一下') },
+  {
+    seq: 2,
+    message: suspendedSubagentMessage(
+      [pendingWaitAgent('call-wait', ['child-1', 'child-2'])],
+      ['call-wait'],
+    ),
+  },
+];
+
+describe('useChatMessages：挂起等待子代理自动追流', () => {
+  it('正常关流后每 2s 探测服务端自动恢复，补齐结算与最终回答后停止探测', async () => {
+    vi.useFakeTimers();
+    const fake = setupFetch();
+    const mountStream = fake.queueStream();
+    const { result } = renderHook(() =>
+      useChatMessages('sess_1', suspendedSubagentHistory),
+    );
+
+    expect([...result.current.waitingSubagentCallIds]).toEqual(['call-wait']);
+    expect(result.current.status).toBe('idle');
+
+    // 模拟服务端当前仍在等待子代理：回 turnActive: false 后立即关流。
+    act(() => {
+      mountStream.pushFrame({ turnActive: false });
+      mountStream.close();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1900);
+    });
+    expect(fake.streamRequests).toHaveLength(1);
+
+    // 到 2000ms 时自动发起探测，带上 after=2。
+    const resumeStream = fake.queueStream();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(150);
+    });
+    expect(fake.streamRequests).toHaveLength(2);
+    expect(fake.streamRequests[1]).toMatchObject({ after: 2 });
+
+    // 服务端已自动唤醒并完成：回放结算后的 wait-agent 与最终回答。
+    act(() => {
+      resumeStream.pushFrame({
+        seq: 3,
+        message: suspendedSubagentMessage(
+          [settledWaitAgent('call-wait', ['child-1', 'child-2'])],
+          ['call-wait'],
+        ),
+      });
+      resumeStream.pushFrame({
+        seq: 4,
+        message: {
+          id: 'a2',
+          role: 'assistant',
+          parts: [
+            { type: 'text', text: '最终调研报告已完成。', state: 'done' },
+          ],
+          metadata: { turn: 2, usage: {}, status: 'completed' },
+        },
+      });
+      resumeStream.pushFrame({ turnActive: false });
+      resumeStream.close();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    expect(result.current.waitingSubagentCallIds.size).toBe(0);
+    expect(
+      result.current.messages.some(
+        (m) =>
+          m.id === 'a2' &&
+          m.parts.some(
+            (p) => p.type === 'text' && p.text === '最终调研报告已完成。',
+          ),
+      ),
+    ).toBe(true);
+
+    // 结算完成后不应再继续发起探测。
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6000);
+    });
+    expect(fake.streamRequests).toHaveLength(2);
+  });
+
+  it('followSubagentResume 立即重开流并接住正在流式运行的恢复轮', async () => {
+    vi.useFakeTimers();
+    const fake = setupFetch();
+    const mountStream = fake.queueStream();
+    const { result } = renderHook(() =>
+      useChatMessages('sess_1', suspendedSubagentHistory),
+    );
+
+    act(() => {
+      mountStream.pushFrame({ turnActive: false });
+      mountStream.close();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(fake.streamRequests).toHaveLength(1);
+
+    const resumeStream = fake.queueStream();
+    act(() => {
+      result.current.followSubagentResume();
+    });
+    expect(fake.streamRequests).toHaveLength(2);
+    expect(fake.streamRequests[1]).toMatchObject({ after: 2 });
+
+    act(() => {
+      resumeStream.pushFrame({ turnActive: true });
+      resumeStream.pushChunk(
+        toolOutputAvailableChunk('call-wait', { agents: [] }),
+        3,
+      );
+      resumeStream.pushChunk(startChunk('a2'), 4);
+      resumeStream.pushChunk(startStepChunk(), 5);
+      resumeStream.pushChunk(textStartChunk('t1'), 6);
+      resumeStream.pushChunk(textDeltaChunk('t1', '正在汇总...'));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(result.current.status).toBe('streaming');
+
+    act(() => {
+      resumeStream.pushChunk(textEndChunk('t1'), 7);
+      resumeStream.pushChunk(finishChunk('stop'), 8);
+      resumeStream.pushChunk(
+        messageMetadataChunk({ turn: 2, usage: {}, status: 'completed' }),
+        9,
+      );
+      resumeStream.close();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(result.current.status).toBe('idle');
+    expect(result.current.waitingSubagentCallIds.size).toBe(0);
+    expect(result.current.messages.some((m) => m.id === 'a2')).toBe(true);
+  });
+
+  it('挂起等待子代理时发消息走排队路径：不产生乐观回显并按 intent=queue 发送', async () => {
+    const fake = setupFetch();
+    fake.setMessagePostMode('queued');
+    const mountStream = fake.queueStream();
+    const { result } = renderHook(() =>
+      useChatMessages('sess_1', suspendedSubagentHistory),
+    );
+    act(() => {
+      mountStream.pushFrame({ turnActive: false });
+      mountStream.close();
+    });
+    await waitFor(() => {
+      expect(result.current.waitingSubagentCallIds.size).toBe(1);
+    });
+
+    const queueStream = fake.queueStream();
+    act(() => {
+      result.current.sendMessage('顺便总结优点', 'steer');
+    });
+    await waitFor(() => {
+      expect(fake.streamRequests).toHaveLength(2);
+    });
+    expect(fake.messagePosts[0]?.body).toEqual({
+      text: '顺便总结优点',
+      intent: 'queue',
+    });
+    expect(result.current.pendingUserEchoes).toEqual([]);
+    queueStream.close();
+  });
+
+  it('TurnSuspendedBar 恢复后区分等待子代理与等人文案', () => {
+    const { rerender } = render(
+      <TurnSuspendedBar waiting={false} kind="subagent" />,
+    );
+    expect(screen.getByTestId('turn-resumed-note')).toHaveTextContent(
+      '在这里等待子代理挂起过，完成后已接着跑。',
+    );
+
+    rerender(<TurnSuspendedBar waiting={false} kind="human" />);
+    expect(screen.getByTestId('turn-resumed-note')).toHaveTextContent(
+      '在这里挂起过，答复之后已接着跑。',
+    );
   });
 });
 
