@@ -78,7 +78,7 @@ describe('subagent routes', () => {
       ...buildChatApp({
         db,
         sandboxManager,
-        resolveModel,
+        resolveModel: (modelId) => resolveModel(undefined, modelId),
         sessionFactory: sessions.factory,
         authMiddleware:
           opts.unauthorized === true ?

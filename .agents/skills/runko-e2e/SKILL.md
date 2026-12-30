@@ -1,6 +1,6 @@
 ---
 name: runko-e2e
-description: 在 Runko 仓库中编写、运行、录屏验收并排查基于 e2e-inc/e2e（@e2e-dev/web）的真浏览器黑盒端到端测试。覆盖临时隔离端口 + 临时 SQLite + 本地 Ollama（默认 qwen3:30b）/ 演示模型双档启动、@ui-sdk 与 Tiptap 语义定位符、上下文压缩等 P0/P1/P2 场景地图，以及 --video on 录屏与 Contact Sheet 网格审片闭环。当用户要求为 Runko 编写/运行真浏览器 E2E、接入本地 LLM 测效果、录屏验收或排查 E2E 失败时使用。
+description: 在 Runko 仓库中编写、运行、录屏验收并排查基于 e2e-inc/e2e（@e2e-dev/web）的真浏览器黑盒端到端测试。覆盖临时隔离端口 + 临时 SQLite + 本地 Ollama（默认 qwen4:35b-a3b-dflash2-nvfp4）/ 演示模型双档启动、@ui-sdk 与 Tiptap 语义定位符、上下文压缩等 P0/P1/P2 场景地图，以及 --video on 录屏与 Contact Sheet 网格审片闭环。当用户要求为 Runko 编写/运行真浏览器 E2E、接入本地 LLM 测效果、录屏验收或排查 E2E 失败时使用。
 ---
 
 # Runko 真浏览器黑盒 E2E 指南
@@ -50,7 +50,7 @@ description: 在 Runko 仓库中编写、运行、录屏验收并排查基于 e2
 ### 常用命令
 
 ```bash
-pnpm test:e2e                                              # 默认本地 Ollama qwen3:30b（失败保留录屏）
+pnpm test:e2e                                              # 默认本地 Ollama qwen4:35b-a3b-dflash2-nvfp4（失败保留录屏）
 pnpm test:e2e:video                                        # 全程录屏（--video on）+ 内嵌 HTML 报告
 pnpm test:e2e:demo                                         # 离线演示模型档（零 LLM 依赖）
 pnpm test:e2e:report                                       # 在浏览器打开 .e2e/report.html
@@ -63,7 +63,7 @@ pnpm typecheck:e2e                                         # 单独校验 e2e/ �
 |---|---|---|
 | `E2E_MODEL_MODE` | `ollama` | `ollama`（真本地模型）或 `demo`（内置[演示模型](../../../docs/terms.md)） |
 | `E2E_OLLAMA_BASE_URL` | `http://127.0.0.1:11434/v1` | Ollama OpenAI 兼容端点（走 `@ai-sdk/openai-compatible` 保留 `delta.reasoning` 思考流，严禁改 `0.0.0.0`） |
-| `E2E_OLLAMA_MODEL` | `qwen3:30b` | 本机已安装的 Ollama 模型名（勿对已存在模型盲跑 `ollama pull`） |
+| `E2E_OLLAMA_MODEL` | `qwen4:35b-a3b-dflash2-nvfp4` | 本机已安装的 Ollama 模型名（勿对已存在模型盲跑 `ollama pull`） |
 | `E2E_CONTEXT_WINDOW` | `36000` | 传给 `RUNKO_CONTEXT_WINDOW`（`36000` 对应自动压缩触发阈值 `3616` tokens） |
 | `E2E_APPROVAL_MODE` | `off` | 审批分类器档位，测审批卡片场景可按需传 `dangerous` |
 | `E2E_SERVER_PORT` / `E2E_CLIENT_PORT` | OS 动态分配 | 仅需固定调试端口时显式指定 |

@@ -9,5 +9,7 @@ export const chatConfigSchema = z.object({
   providers: z.array(z.enum(['vercel', 'e2b', 'local', 'cloudflare'])),
   defaultProvider: z.enum(['vercel', 'e2b', 'local', 'cloudflare']),
   model: z.enum(['deepseek', 'openai-compatible', 'demo']),
+  availableModels: z.optional(z.array(z.string())),
+  defaultModel: z.optional(z.string()),
   clusterConsole: z.boolean(),
 });

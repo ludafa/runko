@@ -18,6 +18,7 @@ import { createAgentRuntime } from '@runko/agent';
 import type { SessionTelemetry, Tool } from '@runko/core';
 import { defineAgent } from '@runko/sdk';
 import type { GithubApp } from '@runko-chat/shared/agent/github-app';
+import type { ResolveModelSelection } from '@runko-chat/shared/agent/model';
 import type { SandboxManager } from '@runko-chat/shared/agent/sandbox-manager';
 import type { Db } from '@runko-chat/shared/agent/store';
 import { createChatTurnAssembly } from '@runko-chat/shared/agent/turn-assembly';
@@ -45,7 +46,7 @@ export interface ChatRuntimeDeps {
    */
   stream?: StreamFanout;
   sandboxManager: SandboxManager;
-  resolveModel: () => LanguageModel;
+  resolveModel: (selection?: ResolveModelSelection) => LanguageModel;
   /** 同 `routes/chat.ts` 的 `ChatRouteDeps.githubApp`：起轮时取安装令牌用。缺省用生产单例。 */
   githubApp?: GithubApp;
   /** telemetry 事件集成（透传给 core，逐 turn 的模型调用事件）。缺省 = 不采集。 */

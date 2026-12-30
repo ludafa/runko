@@ -8,6 +8,7 @@ import type {
   PostApiChatConversationsIdMessagesMutationRequest,
   PostApiChatConversationsIdMessagesMutationResponse,
   PostApiChatConversationsIdMessagesPathParams,
+  PostApiChatConversationsIdMessages400,
   PostApiChatConversationsIdMessages401,
   PostApiChatConversationsIdMessages404,
   PostApiChatConversationsIdMessages409,
@@ -49,6 +50,7 @@ export async function postApiChatConversationsIdMessages(
   const res = await request<
     PostApiChatConversationsIdMessagesMutationResponse,
     ResponseErrorConfig<
+      | PostApiChatConversationsIdMessages400
       | PostApiChatConversationsIdMessages401
       | PostApiChatConversationsIdMessages404
       | PostApiChatConversationsIdMessages409

@@ -6,7 +6,11 @@ import {
   createGithubApp,
   isGithubAppConfigured,
 } from '@runko-chat/shared/agent/github-app';
-import { resolveModelProvider } from '@runko-chat/shared/agent/model';
+import {
+  resolveAvailableModels,
+  resolveDefaultModelId,
+  resolveModelProvider,
+} from '@runko-chat/shared/agent/model';
 import { resolveIdleTimeoutMs } from '@runko-chat/shared/agent/sandbox-manager';
 import type { ConversationProvider } from '@runko-chat/shared/db/schema';
 import type { Logger } from '@runko-chat/shared/logger';
@@ -44,10 +48,14 @@ export function capabilitiesOf(env: Env): ChatConfigDto {
   const named = text.SANDBOX_PROVIDER?.trim().toLowerCase();
   const defaultProvider =
     providers.find((id) => id === named) ?? providers[0] ?? 'local';
+  const availableModels = resolveAvailableModels(text);
+  const defaultModel = resolveDefaultModelId(text);
   return {
     providers,
     defaultProvider,
     model: resolveModelProvider(text),
+    ...(availableModels.length > 0 ? { availableModels } : {}),
+    ...(defaultModel !== undefined ? { defaultModel } : {}),
     clusterConsole: false,
   };
 }

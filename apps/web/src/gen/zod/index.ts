@@ -147,6 +147,7 @@ export {
 } from './postApiChatConversationsIdCompactSchema.ts';
 export {
   postApiChatConversationsIdMessages202Schema,
+  postApiChatConversationsIdMessages400Schema,
   postApiChatConversationsIdMessages401Schema,
   postApiChatConversationsIdMessages404Schema,
   postApiChatConversationsIdMessages409Schema,
@@ -236,6 +237,7 @@ export { pushConfigSchema } from './pushConfigSchema.ts';
 export { pushSubscribeInputSchema } from './pushSubscribeInputSchema.ts';
 export { pushUnsubscribeInputSchema } from './pushUnsubscribeInputSchema.ts';
 export { queuedMessageSchema } from './queuedMessageSchema.ts';
+export { reasoningEffortSchema } from './reasoningEffortSchema.ts';
 export { repoSelectorSchema } from './repoSelectorSchema.ts';
 export { skillSummarySchema } from './skillSummarySchema.ts';
 export { startTurnAckSchema } from './startTurnAckSchema.ts';

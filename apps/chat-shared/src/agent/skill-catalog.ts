@@ -22,6 +22,7 @@ import type { RunkoFS, Skill } from '@runko/sdk';
 import { Skill as SkillLoader } from '@runko/sdk';
 
 import type { Logger } from '../logger.js';
+import { PLATFORM_SKILLS } from './builtin-skills.js';
 
 const LOG_SCOPE = 'skill-catalog';
 
@@ -145,6 +146,36 @@ export function toSkillSummaries(skills: readonly Skill[]): SkillSummary[] {
     name: skill.name,
     description: skill.description,
   }));
+}
+
+/** 合并平台内置 skill 与工作区 skill（同名以工作区版本优先），按名称字典序返回。 */
+export function mergePlatformSkills(
+  workspaceSkills: readonly Skill[],
+  platformSkills: readonly Skill[] = PLATFORM_SKILLS,
+): Skill[] {
+  const byName = new Map<string, Skill>();
+  for (const skill of platformSkills) {
+    byName.set(skill.name, skill);
+  }
+  for (const skill of workspaceSkills) {
+    byName.set(skill.name, skill);
+  }
+  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** 合并平台内置 skill 摘要与会话缓存清单（同名以会话清单优先），按名称字典序返回。 */
+export function mergePlatformSkillSummaries(
+  summaries: readonly SkillSummary[],
+  platformSkills: readonly Skill[] = PLATFORM_SKILLS,
+): SkillSummary[] {
+  const byName = new Map<string, SkillSummary>();
+  for (const skill of toSkillSummaries(platformSkills)) {
+    byName.set(skill.name, skill);
+  }
+  for (const summary of summaries) {
+    byName.set(summary.name, summary);
+  }
+  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /** 正则元字符转义——skill 名来自目录名，不能直接拼进正则。 */

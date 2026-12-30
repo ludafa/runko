@@ -151,7 +151,7 @@ export class ConversationObject extends DurableObject<Env> {
     const assembly = createChatTurnAssembly({
       db: this.#db,
       sandboxManager: this.#sandboxManager,
-      resolveModel: () => resolveModel(text),
+      resolveModel: (modelOverride) => resolveModel(text, modelOverride),
       githubApp,
       logger: this.#log,
       env: text,

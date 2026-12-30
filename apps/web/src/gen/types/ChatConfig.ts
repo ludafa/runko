@@ -46,6 +46,14 @@ export type ChatConfig = {
    */
   model: ChatConfigModelEnumKey;
   /**
+   * @type array | undefined
+   */
+  availableModels?: string[];
+  /**
+   * @type string | undefined
+   */
+  defaultModel?: string;
+  /**
    * @type boolean
    */
   clusterConsole: boolean;

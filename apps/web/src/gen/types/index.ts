@@ -202,6 +202,7 @@ export type {
 } from './PostApiChatConversationsIdCompact.ts';
 export type {
   PostApiChatConversationsIdMessages202,
+  PostApiChatConversationsIdMessages400,
   PostApiChatConversationsIdMessages401,
   PostApiChatConversationsIdMessages404,
   PostApiChatConversationsIdMessages409,
@@ -295,6 +296,10 @@ export type { PushConfig } from './PushConfig.ts';
 export type { PushSubscribeInput } from './PushSubscribeInput.ts';
 export type { PushUnsubscribeInput } from './PushUnsubscribeInput.ts';
 export type { QueuedMessage } from './QueuedMessage.ts';
+export type {
+  ReasoningEffort,
+  ReasoningEffortEnumKey,
+} from './ReasoningEffort.ts';
 export type { RepoSelector } from './RepoSelector.ts';
 export type { SkillSummary } from './SkillSummary.ts';
 export type {
@@ -328,6 +333,7 @@ export { createConversationInputProviderEnum } from './CreateConversationInput.t
 export { postApprovalInputBehaviorEnum } from './PostApprovalInput.ts';
 export { postChatMessageInputIntentEnum } from './PostChatMessageInput.ts';
 export { pushAckOkEnum } from './PushAck.ts';
+export { reasoningEffortEnum } from './ReasoningEffort.ts';
 export { startTurnAckModeEnum } from './StartTurnAck.ts';
 export { startTurnAckOkEnum } from './StartTurnAck.ts';
 export { subagentSummaryStatusEnum } from './SubagentSummary.ts';

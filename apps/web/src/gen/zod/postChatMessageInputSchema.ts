@@ -3,9 +3,14 @@
  * Do not edit manually.
  */
 
+import { reasoningEffortSchema } from './reasoningEffortSchema.ts';
 import { z } from 'zod/v4';
 
 export const postChatMessageInputSchema = z.object({
   text: z.string().min(1),
   intent: z.optional(z.enum(['queue', 'steer'])),
+  model: z.optional(z.string().min(1)),
+  get reasoningEffort() {
+    return reasoningEffortSchema.optional();
+  },
 });

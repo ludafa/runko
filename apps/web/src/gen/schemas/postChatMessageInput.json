@@ -2,7 +2,13 @@
   "type": "object",
   "properties": {
     "text": { "type": "string", "minLength": 1 },
-    "intent": { "type": "string", "enum": ["queue", "steer"] }
+    "intent": { "type": "string", "enum": ["queue", "steer"] },
+    "model": { "type": "string", "minLength": 1 },
+    "reasoningEffort": {
+      "type": "string",
+      "enum": ["none", "low", "medium", "high"],
+      "x-readme-ref-name": "ReasoningEffort"
+    }
   },
   "required": ["text"],
   "x-readme-ref-name": "PostChatMessageInput"

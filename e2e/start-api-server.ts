@@ -42,7 +42,8 @@ function buildModelEnv(): Record<string, string> {
     OPENAI_COMPATIBLE_BASE_URL:
       process.env.E2E_OLLAMA_BASE_URL?.trim() || 'http://127.0.0.1:11434/v1',
     OPENAI_COMPATIBLE_API_KEY: 'ollama',
-    OPENAI_COMPATIBLE_MODEL: process.env.E2E_OLLAMA_MODEL?.trim() || 'qwen3:30b',
+    OPENAI_COMPATIBLE_MODEL:
+      process.env.E2E_OLLAMA_MODEL?.trim() || 'qwen4:35b-a3b-dflash2-nvfp4',
     DEEPSEEK_API_BASE_URL: '',
     DEEPSEEK_API_TOKEN: '',
     RUNKO_MODEL: '',
@@ -104,6 +105,7 @@ async function main(): Promise<void> {
       process.env.BETTER_AUTH_SECRET?.trim() ||
       'e2e-local-secret-for-better-auth-32-chars',
     SHUTDOWN_TIMEOUT_MS: '3000',
+    DEV_AUTO_LOGIN: '',
     CHAT_APPROVAL_MODE: process.env.E2E_APPROVAL_MODE?.trim() || 'off',
     E2B_API_KEY: '',
     E2B_API_URL: '',

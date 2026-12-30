@@ -21,7 +21,7 @@
  * 键盘处理走 textarea 的 `onKeyDown` 而不是 PromptInput 自己的——因为要区分
  * Alt+Enter，官方那套只认 Enter/Shift+Enter。
  */
-import { ZapIcon } from 'lucide-react';
+import { BrainIcon, ZapIcon } from 'lucide-react';
 import { useState } from 'react';
 
 import {
@@ -32,10 +32,35 @@ import {
   PromptInputSubmit,
   PromptInputTools,
 } from '@/components/ai-elements/prompt-input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import type { ReasoningEffortChoice } from '@/features/chat/model-selection';
 import type { SkillSummary } from '@/features/chat/schema';
 import type { SendIntent } from '@/features/chat/use-chat-messages';
 
 import { ComposerEditor } from './composer-editor';
+
+const REASONING_EFFORT_OPTIONS: readonly {
+  value: ReasoningEffortChoice;
+  label: string;
+}[] = [
+  { value: 'auto', label: '思考 · 默认' },
+  { value: 'none', label: '思考 · 关闭' },
+  { value: 'low', label: '思考 · 低' },
+  { value: 'medium', label: '思考 · 中' },
+  { value: 'high', label: '思考 · 高' },
+];
+
+function isReasoningEffortChoice(
+  value: unknown,
+): value is ReasoningEffortChoice {
+  return REASONING_EFFORT_OPTIONS.some((option) => option.value === value);
+}
 
 export function MessageComposer({
   onSend,
@@ -43,6 +68,11 @@ export function MessageComposer({
   streaming,
   stopping = false,
   skills = [],
+  availableModels = [],
+  selectedModel,
+  onSelectModel,
+  reasoningEffort,
+  onSelectReasoningEffort,
 }: {
   onSend: (text: string, intent: SendIntent) => void;
   /** 停止这一轮（`streaming` 时那颗按钮的语义）——见文件头。 */
@@ -56,9 +86,19 @@ export function MessageComposer({
    * 一个 skill 都没装）时 `/` 就是个普通斜杠，composer 一切照旧。
    */
   skills?: readonly SkillSummary[];
+  /** 服务端允许切换的模型 ID 列表；空数组时隐藏选择器。 */
+  availableModels?: readonly string[];
+  selectedModel?: string;
+  onSelectModel?: (model: string) => void;
+  reasoningEffort?: ReasoningEffortChoice;
+  onSelectReasoningEffort?: (effort: ReasoningEffortChoice) => void;
 }) {
   const [text, setText] = useState('');
   const empty = text.trim().length === 0;
+  const showModelSelector =
+    availableModels.length > 0 &&
+    selectedModel !== undefined &&
+    onSelectModel !== undefined;
 
   function submit(intent: SendIntent) {
     const trimmed = text.trim();
@@ -96,6 +136,69 @@ export function MessageComposer({
       </PromptInputBody>
       <PromptInputFooter>
         <PromptInputTools>
+          {showModelSelector && (
+            <Select
+              value={selectedModel}
+              onValueChange={(value) => {
+                if (typeof value === 'string') {
+                  onSelectModel(value);
+                }
+              }}
+            >
+              <SelectTrigger
+                size="sm"
+                aria-label="选择模型"
+                data-testid="model-selector"
+                className="text-muted-foreground hover:text-foreground hover:bg-muted h-7 border-0 bg-transparent px-2 font-mono text-xs shadow-none"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent side="top" align="start" className="min-w-52">
+                {availableModels.map((modelId) => (
+                  <SelectItem
+                    key={modelId}
+                    value={modelId}
+                    className="font-mono text-xs"
+                  >
+                    {modelId}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+          {showModelSelector &&
+            reasoningEffort !== undefined &&
+            onSelectReasoningEffort !== undefined && (
+              <Select
+                value={reasoningEffort}
+                onValueChange={(value) => {
+                  if (isReasoningEffortChoice(value)) {
+                    onSelectReasoningEffort(value);
+                  }
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  aria-label="选择思考强度"
+                  data-testid="reasoning-effort-selector"
+                  className="text-muted-foreground hover:text-foreground hover:bg-muted h-7 border-0 bg-transparent px-2 text-xs shadow-none"
+                >
+                  <BrainIcon className="size-3.5" aria-hidden="true" />
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent side="top" align="start" className="min-w-36">
+                  {REASONING_EFFORT_OPTIONS.map((option) => (
+                    <SelectItem
+                      key={option.value}
+                      value={option.value}
+                      className="text-xs"
+                    >
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
           {streaming && (
             <PromptInputButton
               onClick={() => {

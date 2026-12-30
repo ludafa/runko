@@ -16,6 +16,8 @@
       "type": "string",
       "enum": ["deepseek", "openai-compatible", "demo"]
     },
+    "availableModels": { "type": "array", "items": { "type": "string" } },
+    "defaultModel": { "type": "string" },
     "clusterConsole": { "type": "boolean" }
   },
   "required": ["providers", "defaultProvider", "model", "clusterConsole"],

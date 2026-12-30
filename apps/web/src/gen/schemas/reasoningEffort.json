@@ -1,0 +1,5 @@
+{
+  "type": "string",
+  "enum": ["none", "low", "medium", "high"],
+  "x-readme-ref-name": "ReasoningEffort"
+}

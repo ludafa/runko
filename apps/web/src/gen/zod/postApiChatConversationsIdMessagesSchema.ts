@@ -20,6 +20,13 @@ export const postApiChatConversationsIdMessages202Schema = z.lazy(
 );
 
 /**
+ * @description Unknown or disallowed model ID
+ */
+export const postApiChatConversationsIdMessages400Schema = z.lazy(
+  () => apiErrorSchema,
+);
+
+/**
  * @description Unauthorized
  */
 export const postApiChatConversationsIdMessages401Schema = z.lazy(

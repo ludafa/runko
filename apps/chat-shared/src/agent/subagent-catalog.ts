@@ -28,9 +28,9 @@ export const DEFAULT_SUBAGENTS: readonly SubagentDefinition[] = [
   {
     name: 'research',
     description:
-      '只读检索工作区并定位根因，返回精炼结论与文件路径（hitl: auto-deny）',
+      '只读检索工作区或通过 web-search 检索公网信息，返回带依据与来源引用的精炼结论（hitl: auto-deny）',
     instructions:
-      '你是只读调研子代理。充分检索相关文件并把关键结论、依据与精确路径精炼汇报给父代理，不要修改任何文件。',
+      '你是只读调研子代理。针对工作区问题请充分检索相关文件并汇报精确路径；针对外部或时效性问题（若工具列表中提供 web-search）请执行多轮语义查询并交叉核验多个来源，完整保留标题、发布日期与精确 URL。严禁修改任何文件，严禁编造工具未返回的事实、数字或网址；把关键结论、依据、分歧与未确认缺口精炼汇报给父代理。',
     builtinTools: [...READ_ONLY_TOOLS],
     workspaceMode: 'inherit',
     hitl: 'auto-deny',

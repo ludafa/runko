@@ -100,7 +100,8 @@ async function main() {
   const modelMode = process.env.E2E_MODEL_MODE?.trim() || 'ollama';
   const ollamaBaseUrl =
     process.env.E2E_OLLAMA_BASE_URL?.trim() || 'http://127.0.0.1:11434/v1';
-  const ollamaModel = process.env.E2E_OLLAMA_MODEL?.trim() || 'qwen3:30b';
+  const ollamaModel =
+    process.env.E2E_OLLAMA_MODEL?.trim() || 'qwen4:35b-a3b-dflash2-nvfp4';
   const contextWindow = process.env.E2E_CONTEXT_WINDOW?.trim() || '36000';
 
   if (command === 'run') {

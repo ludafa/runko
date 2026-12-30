@@ -111,7 +111,12 @@ describe('WebSocket 直播流', () => {
       { local: createLocalProvider({ db, logger: silentLogger }) },
       { logger: silentLogger },
     );
-    return buildChatApp({ db, sandboxManager, resolveModel, userId: USER_ID });
+    return buildChatApp({
+      db,
+      sandboxManager,
+      resolveModel: (modelId) => resolveModel(undefined, modelId),
+      userId: USER_ID,
+    });
   }
 
   it('连上就把账本回放出来，然后正常关掉（这一轮已经结束）', async () => {

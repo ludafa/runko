@@ -13,6 +13,14 @@ import { MessageComposer } from '@/features/chat/components/message-composer';
 import { QueuedMessages } from '@/features/chat/components/queued-messages';
 import { SubagentDrawer } from '@/features/chat/components/subagent-drawer';
 import { TimelineView } from '@/features/chat/components/timeline-view';
+import {
+  resolveEffectiveModel,
+  setSelectedChatModel,
+  setSelectedReasoningEffort,
+  toWireReasoningEffort,
+  useSelectedChatModel,
+  useSelectedReasoningEffort,
+} from '@/features/chat/model-selection';
 import type {
   ChatConfig,
   ChatReplayFrame,
@@ -67,7 +75,7 @@ function ConversationContent({ conversationId }: { conversationId: string }) {
     SubagentSummary[] | undefined
   >(undefined);
   const [loadError, setLoadError] = useState<string | undefined>(undefined);
-  const [model, setModel] = useState<ChatConfig['model'] | undefined>(
+  const [chatConfig, setChatConfig] = useState<ChatConfig | undefined>(
     undefined,
   );
 
@@ -108,7 +116,7 @@ function ConversationContent({ conversationId }: { conversationId: string }) {
     // 拿不到只是不标「演示模型」，不该拖累会话本身的加载。
     const controller = new AbortController();
     fetchChatConfig(controller.signal)
-      .then((config) => setModel(config.model))
+      .then((config) => setChatConfig(config))
       .catch(() => {
         /* 拿不到就不标，见上 */
       });
@@ -135,7 +143,7 @@ function ConversationContent({ conversationId }: { conversationId: string }) {
       conversation={conversation}
       initialFrames={initialFrames}
       initialSubagents={initialSubagents}
-      model={model}
+      chatConfig={chatConfig}
     />
   );
 }
@@ -145,14 +153,24 @@ function ConversationTimeline({
   conversation,
   initialFrames,
   initialSubagents,
-  model,
+  chatConfig,
 }: {
   conversationId: string;
   conversation: Conversation;
   initialFrames: ChatReplayFrame[];
   initialSubagents: SubagentSummary[];
-  model: ChatConfig['model'] | undefined;
+  chatConfig: ChatConfig | undefined;
 }) {
+  const model = chatConfig?.model;
+  const availableModels = chatConfig?.availableModels ?? [];
+  const preferredModel = useSelectedChatModel();
+  const selectedModel = resolveEffectiveModel(
+    preferredModel,
+    availableModels,
+    chatConfig?.defaultModel,
+  );
+  const reasoningEffortChoice = useSelectedReasoningEffort();
+  const wireReasoningEffort = toWireReasoningEffort(reasoningEffortChoice);
   // 队列初值来自会话详情（docs/logic/orchestration/tech/steer-and-queue.md §4.2）——之后由直播流的
   // `QueueFrame` 快照接管，不再读这份初值。
   const chat = useChatMessages(
@@ -422,11 +440,18 @@ function ConversationTimeline({
           streaming={chat.status === 'streaming'}
         />
         <MessageComposer
-          onSend={chat.sendMessage}
+          onSend={(text, intent) => {
+            chat.sendMessage(text, intent, selectedModel, wireReasoningEffort);
+          }}
           onStop={chat.stopTurn}
           stopping={chat.stopping}
           streaming={chat.status === 'streaming'}
           skills={conversation.availableSkills}
+          availableModels={availableModels}
+          selectedModel={selectedModel}
+          onSelectModel={setSelectedChatModel}
+          reasoningEffort={reasoningEffortChoice}
+          onSelectReasoningEffort={setSelectedReasoningEffort}
         />
       </div>
     </div>

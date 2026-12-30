@@ -64,6 +64,10 @@ export function buildInstructions(opts: InstructionsInput): string {
  * commit、PR——提了模型只会去试一堆注定失败的命令，把一轮浪费在报错上。
  */
 function buildLocalInstructions(opts: LocalInstructionsInput): string {
+  const networkLine =
+    opts.hasWebSearch ?
+      '- 沙盒里的 bash 环境**没有 git、也连不了网**（不要执行 git、curl、wget、npm install 这类命令，它们一定失败）；需要查询外部网页信息时请使用 web-search 工具。'
+    : '- 这里**没有 git、也连不了网**：不要执行 git、curl、wget、npm install 这类命令，它们一定失败。';
   const webSearchLine =
     opts.hasWebSearch ?
       `
@@ -71,7 +75,7 @@ function buildLocalInstructions(opts: LocalInstructionsInput): string {
     : '';
   return `你在一个**本地沙盒**里工作：文件都在服务端进程的内存里，工作区根目录是 "/"，里面预置了一个小示例项目。
 
-- 这里**没有 git、也连不了网**：不要执行 git、curl、wget、npm install 这类命令，它们一定失败。
+${networkLine}
 - 可以自由读写与运行 shell 命令（ls/cat/grep/sed/mkdir/rm 等都能用）。改动跨轮保留。
 - **如果用户这条消息没有明确要求你修改文件**（只是提问、请你解释、请你规划），就只读、不要写。
 - 每次回复如实说明这一轮做了什么、为什么这么做——不要夸大、不要编造未发生的操作结果。

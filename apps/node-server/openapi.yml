@@ -341,8 +341,20 @@ components:
           enum:
             - queue
             - steer
+        model:
+          type: string
+          minLength: 1
+        reasoningEffort:
+          $ref: "#/components/schemas/ReasoningEffort"
       required:
         - text
+    ReasoningEffort:
+      type: string
+      enum:
+        - none
+        - low
+        - medium
+        - high
     AbortTurnAck:
       type: object
       properties:
@@ -432,6 +444,12 @@ components:
             - deepseek
             - openai-compatible
             - demo
+        availableModels:
+          type: array
+          items:
+            type: string
+        defaultModel:
+          type: string
         clusterConsole:
           type: boolean
       required:
@@ -948,6 +966,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/StartTurnAck"
+        "400":
+          description: Unknown or disallowed model ID
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
         "401":
           description: Unauthorized
           content:

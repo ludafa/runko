@@ -20,6 +20,8 @@ import { classifyGithubError, splitFullName } from '../agent/github-app.js';
 import type { SandboxManager } from '../agent/sandbox-manager.js';
 import {
   loadSkillsFromWorkspace,
+  mergePlatformSkills,
+  mergePlatformSkillSummaries,
   resolveSkillCatalog,
   toSkillSummaries,
 } from '../agent/skill-catalog.js';
@@ -276,8 +278,10 @@ function toConversationDto(
     // [skill 清单](../../../../docs/terms.md)缓存（docs/ingress/tech/composer-skill-mention.md §2.1）
     // ——读的是库里的快照，这条路径**不碰沙盒**，休眠会话也能列菜单。缓存为空时
     // 退到兜底清单（本功能上线前建的会话就是这一档），否则用户打 `/` 什么都没有。
-    availableSkills: resolveSkillCatalog(
-      parseAvailableSkills(row.availableSkillsJson, row.id),
+    availableSkills: mergePlatformSkillSummaries(
+      resolveSkillCatalog(
+        parseAvailableSkills(row.availableSkillsJson, row.id),
+      ),
     ),
     turnInProgress: live.turnInProgress,
     pendingDecisions: live.pendingDecisions,
@@ -842,6 +846,10 @@ export function createChatRoutes(deps: ChatRouteDeps) {
         description:
           'Accepted — see `mode` ("started" | "steered" | "queued"); poll/stream `GET .../stream` for its events. Stopping a turn while it is still being assembled still works, but the ack for that message is "started" — the stopped-turn frames arrive on the stream like any other outcome',
       },
+      400: {
+        content: { 'application/json': { schema: ErrorSchema } },
+        description: 'Unknown or disallowed model ID',
+      },
       401: {
         content: { 'application/json': { schema: ErrorSchema } },
         description: 'Unauthorized',
@@ -874,11 +882,26 @@ export function createChatRoutes(deps: ChatRouteDeps) {
   app.openapi(postMessageRoute, async (c) => {
     const userId = c.get('userId');
     const { id } = c.req.valid('param');
-    const { text, intent } = c.req.valid('json');
+    const { text, intent, model, reasoningEffort } = c.req.valid('json');
 
     const row = await getConversation(deps.db, id, userId);
     if (row === undefined) {
       return c.json({ error: 'Not found' }, 404);
+    }
+
+    if (model !== undefined) {
+      const allowed = deps.capabilities().availableModels ?? [];
+      if (allowed.length === 0 || !allowed.includes(model)) {
+        return c.json({ error: `Unknown model: ${model}` }, 400);
+      }
+    }
+
+    const turnMeta: Record<string, string> = {};
+    if (model !== undefined) {
+      turnMeta.model = model;
+    }
+    if (reasoningEffort !== undefined) {
+      turnMeta.reasoningEffort = reasoningEffort;
     }
 
     // **三路分流全在框架里判一次**（`runtime.enqueue`）：有没有轮在跑、装配中还是真在
@@ -886,7 +909,11 @@ export function createChatRoutes(deps: ChatRouteDeps) {
     // 那个竞态的兜底。这里只负责把结果翻成 HTTP。
     const outcome = await runtime.enqueue(
       id,
-      { text, userId },
+      {
+        text,
+        userId,
+        ...(Object.keys(turnMeta).length > 0 ? { meta: turnMeta } : {}),
+      },
       { intent: intent === 'steer' ? 'steer' : 'queue' },
     );
 
@@ -1563,7 +1590,9 @@ export async function provisionWithSandboxManager(
     // E2B 的重连令牌是创建之后才知道的 sandboxId；其余档按名字恢复，没什么要存。
     sandboxId: provider === 'e2b' ? acquired.resumeToken : null,
     skills: toSkillSummaries(
-      await loadSkillsFromWorkspace(acquired.workspace, log),
+      mergePlatformSkills(
+        await loadSkillsFromWorkspace(acquired.workspace, log),
+      ),
     ),
   };
 }

@@ -111,7 +111,7 @@ describe('节点下线：WebSocket 直播收到请重连帧、以 1012 关闭', 
     return buildChatApp({
       db,
       sandboxManager,
-      resolveModel,
+      resolveModel: (modelId) => resolveModel(undefined, modelId),
       userId: USER_ID,
       ...(sessions !== undefined ? { sessionFactory: sessions.factory } : {}),
     });

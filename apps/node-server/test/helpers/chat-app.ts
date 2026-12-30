@@ -7,6 +7,7 @@
  */
 import type { DrivenSession, SessionFactory } from '@runko/agent';
 import type { GithubApp } from '@runko-chat/shared/agent/github-app';
+import type { ResolveModelSelection } from '@runko-chat/shared/agent/model';
 import type {
   SandboxManager,
   SandboxProviderId,
@@ -41,7 +42,7 @@ export const unauthorizedMiddleware: MiddlewareHandler<ChatEnv> =
 export interface BuildChatAppOptions {
   db: Db;
   sandboxManager: SandboxManager;
-  resolveModel: () => LanguageModel;
+  resolveModel: (selection?: ResolveModelSelection) => LanguageModel;
   userId?: string;
   authMiddleware?: MiddlewareHandler<ChatEnv>;
   telemetryStore?: TelemetryStore;

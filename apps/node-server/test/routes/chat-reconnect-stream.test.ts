@@ -117,7 +117,7 @@ describe('节点下线：SSE 直播以请重连帧收尾', () => {
     return buildChatApp({
       db,
       sandboxManager,
-      resolveModel,
+      resolveModel: (modelId) => resolveModel(undefined, modelId),
       userId: USER_ID,
       sessionFactory: sessions.factory,
     });

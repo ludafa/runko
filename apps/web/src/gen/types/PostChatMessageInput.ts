@@ -3,6 +3,8 @@
  * Do not edit manually.
  */
 
+import type { ReasoningEffort } from './ReasoningEffort.ts';
+
 export const postChatMessageInputIntentEnum = {
   queue: 'queue',
   steer: 'steer',
@@ -21,4 +23,13 @@ export type PostChatMessageInput = {
    * @type string | undefined
    */
   intent?: PostChatMessageInputIntentEnumKey;
+  /**
+   * @minLength 1
+   * @type string | undefined
+   */
+  model?: string;
+  /**
+   * @type string | undefined
+   */
+  reasoningEffort?: ReasoningEffort;
 };

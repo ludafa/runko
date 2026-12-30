@@ -72,6 +72,7 @@ import type {
   ChatReplayFrame,
   LiveSubagentProgress,
   QueuedMessage,
+  ReasoningEffort,
 } from './schema';
 import {
   frameSeq,
@@ -181,7 +182,12 @@ export interface UseChatMessagesResult {
    */
   queuedMessages: QueuedMessage[];
   /** `intent` 省略即 `'queue'`（composer 的 Enter 默认）；没有进行中的一轮时 intent 无差别，都会起新一轮。 */
-  sendMessage: (text: string, intent?: SendIntent) => void;
+  sendMessage: (
+    text: string,
+    intent?: SendIntent,
+    model?: string,
+    reasoningEffort?: ReasoningEffort,
+  ) => void;
   /** 删掉一条还没发出的排队消息。已经出队起轮的删不掉（服务端 404，这里静默忽略——它已经是一条正常消息了）。 */
   removeQueuedMessage: (messageId: string) => void;
   /**
@@ -848,7 +854,12 @@ export function useChatMessages(
   );
 
   const sendMessage = useCallback(
-    (text: string, intent: SendIntent = 'queue') => {
+    (
+      text: string,
+      intent: SendIntent = 'queue',
+      model?: string,
+      reasoningEffort?: ReasoningEffort,
+    ) => {
       const trimmed = text.trim();
       if (trimmed.length === 0) {
         return;
@@ -864,7 +875,14 @@ export function useChatMessages(
         // [挂起](../../../../../docs/terms.md)中：服务端不会起轮，只会把它放进待发队列
         // （docs/ingress/tech/chat-webapp.md §6.2 ⑤）。所以没有「起新一轮」的乐观回显，也谈不上
         // 插话。发完重开一次 tail 取回队列快照：直播流此刻关着，服务端广播的那帧收不到。
-        postChatMessage(conversationId, trimmed, 'queue').then(
+        postChatMessage(
+          conversationId,
+          trimmed,
+          'queue',
+          undefined,
+          model,
+          reasoningEffort,
+        ).then(
           () => {
             openTail();
           },
@@ -907,7 +925,14 @@ export function useChatMessages(
               steered: true,
             },
           ]);
-          postChatMessage(conversationId, trimmed, intent).then(
+          postChatMessage(
+            conversationId,
+            trimmed,
+            intent,
+            undefined,
+            model,
+            reasoningEffort,
+          ).then(
             (mode) => {
               // 服务端可能**没有**真把它插进这一轮：那一轮还卡在
               // [起轮装配](../../../../../docs/terms.md)里时插不进去（还没有 session），
@@ -930,11 +955,16 @@ export function useChatMessages(
           return;
         }
 
-        postChatMessage(conversationId, trimmed, intent).catch(
-          (postError: unknown) => {
-            setError(describeError(postError));
-          },
-        );
+        postChatMessage(
+          conversationId,
+          trimmed,
+          intent,
+          undefined,
+          model,
+          reasoningEffort,
+        ).catch((postError: unknown) => {
+          setError(describeError(postError));
+        });
         return;
       }
 
@@ -953,7 +983,14 @@ export function useChatMessages(
 
       // 没有进行中的一轮 → 服务端必然起新一轮（intent 在这条路径上无差别），
       // 所以这里照旧走乐观 echo + 重开 tail 的老路。
-      postChatMessage(conversationId, trimmed, intent)
+      postChatMessage(
+        conversationId,
+        trimmed,
+        intent,
+        undefined,
+        model,
+        reasoningEffort,
+      )
         .then(() => {
           // 这一轮此刻已经在服务端跑起来了，与这次请求无关——（重）开 tail 去观察它。
           // 上一条 tail 可能还没关：收尾帧先到，`activity:false` 后到。`startTail()`

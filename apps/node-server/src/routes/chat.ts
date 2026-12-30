@@ -8,8 +8,11 @@ import type { SessionTelemetry } from '@runko/core';
 import type { GithubApp } from '@runko-chat/shared/agent/github-app';
 import { createLocalProvider } from '@runko-chat/shared/agent/local-sandbox';
 import {
+  resolveAvailableModels,
+  resolveDefaultModelId,
   resolveModel,
   resolveModelProvider,
+  type ResolveModelSelection,
 } from '@runko-chat/shared/agent/model';
 import type {
   SandboxManager,
@@ -96,7 +99,7 @@ export interface ChatRouteDeps {
    */
   forwardStream?: boolean;
   sandboxManager: SandboxManager;
-  resolveModel: () => LanguageModel;
+  resolveModel: (selection?: ResolveModelSelection) => LanguageModel;
   /**
    * GitHub App 客户端（docs/ingress/tech/github-repo-access.md §6）：建会话时核对仓库、
    * 签安装令牌。缺省用生产单例（`defaultGithubApp`）——测试注入一个假的，零网络零凭证。
@@ -271,12 +274,18 @@ export function createChatApp(deps: ChatRouteDeps) {
     backend: createNodeBackend(deps),
     authMiddleware: deps.authMiddleware,
     githubApp: deps.githubApp ?? defaultGithubApp,
-    capabilities: () => ({
-      providers: (deps.availableProviders ?? availableProviders)(),
-      defaultProvider: resolveDefaultProvider(),
-      model: resolveModelProvider(),
-      clusterConsole: true,
-    }),
+    capabilities: () => {
+      const availableModels = resolveAvailableModels();
+      const defaultModel = resolveDefaultModelId();
+      return {
+        providers: (deps.availableProviders ?? availableProviders)(),
+        defaultProvider: resolveDefaultProvider(),
+        model: resolveModelProvider(),
+        ...(availableModels.length > 0 ? { availableModels } : {}),
+        ...(defaultModel !== undefined ? { defaultModel } : {}),
+        clusterConsole: true,
+      };
+    },
     sandboxIdleTimeoutMs: resolveIdleTimeoutMs(),
     ...(deps.telemetryStore !== undefined ?
       { telemetry: deps.telemetryStore }
@@ -350,7 +359,8 @@ export const chatStream = createChatStream({
 export const chatRuntime = createChatRuntime({
   db: defaultDb,
   sandboxManager: defaultSandboxManager,
-  resolveModel,
+  resolveModel: (selection?: ResolveModelSelection) =>
+    resolveModel(undefined, selection),
   notifier: defaultNotifier,
   ...(chatStream.fanout !== undefined ? { stream: chatStream.fanout } : {}),
   ...defaultTelemetry,
@@ -402,7 +412,8 @@ export const chatApp = createChatApp({
   forwardStream: !chatStream.broadcasts,
   decisions: createChatPersistence(defaultDb).decisions,
   sandboxManager: defaultSandboxManager,
-  resolveModel,
+  resolveModel: (selection?: ResolveModelSelection) =>
+    resolveModel(undefined, selection),
   authMiddleware: requireAuth,
   ...defaultTelemetry,
 });

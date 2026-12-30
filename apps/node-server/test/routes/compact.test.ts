@@ -50,7 +50,7 @@ describe('POST /api/chat/conversations/:id/compact', () => {
     baseRuntime = createChatRuntime({
       db,
       sandboxManager,
-      resolveModel,
+      resolveModel: (modelId) => resolveModel(undefined, modelId),
       logger: silentLogger,
     });
   });
@@ -69,7 +69,7 @@ describe('POST /api/chat/conversations/:id/compact', () => {
       runtime: { ...baseRuntime, compact: compactSpy },
       decisions: createChatPersistence(db).decisions,
       sandboxManager,
-      resolveModel,
+      resolveModel: (modelId) => resolveModel(undefined, modelId),
       authMiddleware:
         opts.unauthorized === true ?
           unauthorizedMiddleware
@@ -251,7 +251,7 @@ describe('POST /api/chat/conversations/:id/compact', () => {
       },
       decisions: createChatPersistence(db).decisions,
       sandboxManager,
-      resolveModel,
+      resolveModel: (modelId) => resolveModel(undefined, modelId),
       authMiddleware: fakeAuthMiddleware(USER_ID),
       forwarder: createForwarder(
         { url: 'http://replica-a:3900' },

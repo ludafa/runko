@@ -20,6 +20,11 @@ export type PostApiChatConversationsIdMessagesPathParams = {
 export type PostApiChatConversationsIdMessages202 = StartTurnAck;
 
 /**
+ * @description Unknown or disallowed model ID
+ */
+export type PostApiChatConversationsIdMessages400 = ApiError;
+
+/**
  * @description Unauthorized
  */
 export type PostApiChatConversationsIdMessages401 = ApiError;
@@ -60,6 +65,7 @@ export type PostApiChatConversationsIdMessagesMutation = {
   Request: PostApiChatConversationsIdMessagesMutationRequest;
   PathParams: PostApiChatConversationsIdMessagesPathParams;
   Errors:
+    | PostApiChatConversationsIdMessages400
     | PostApiChatConversationsIdMessages401
     | PostApiChatConversationsIdMessages404
     | PostApiChatConversationsIdMessages409

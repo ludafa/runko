@@ -31,6 +31,7 @@ import {
   parseChatReplayFrame,
   type QueuedMessage,
   queueFrameSchema,
+  type ReasoningEffort,
   startTurnAckSchema,
   type StartTurnMode,
   type SubagentSummary,
@@ -293,13 +294,26 @@ export async function postChatMessage(
   text: string,
   intent?: 'queue' | 'steer',
   signal?: AbortSignal,
+  model?: string,
+  reasoningEffort?: ReasoningEffort,
 ): Promise<StartTurnMode> {
+  const body: {
+    text: string;
+    intent?: 'queue' | 'steer';
+    model?: string;
+    reasoningEffort?: ReasoningEffort;
+  } = {
+    text,
+    ...(intent !== undefined ? { intent } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+  };
   const json = await requestJsonWithRetry(
     `/api/chat/conversations/${encodeURIComponent(conversationId)}/messages`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(intent === undefined ? { text } : { text, intent }),
+      body: JSON.stringify(body),
       signal,
     },
   );

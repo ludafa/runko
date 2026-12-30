@@ -71,7 +71,7 @@ function buildForwardingApp(
     },
     decisions: createChatPersistence(db).decisions,
     sandboxManager,
-    resolveModel,
+    resolveModel: (modelId) => resolveModel(undefined, modelId),
     authMiddleware: fakeAuthMiddleware(USER_ID),
     forwarder: createForwarder({ url: 'http://replica-a:3900' }, silentLogger),
     ...(forwardStream !== undefined ? { forwardStream } : {}),
@@ -102,7 +102,7 @@ describe('转发清单', () => {
     runtime = createChatRuntime({
       db,
       sandboxManager,
-      resolveModel,
+      resolveModel: (modelId) => resolveModel(undefined, modelId),
       logger: silentLogger,
     });
   });

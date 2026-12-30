@@ -7,7 +7,7 @@
   ],
   "type": "module",
   "scripts": {
-    "dev": "node --env-file-if-exists=../../.env --env-file-if-exists=.env --import tsx --watch src/index.ts",
+    "dev": "DEV_AUTO_LOGIN=${DEV_AUTO_LOGIN:-1} RUNKO_DEFAULT_SUBAGENTS=${RUNKO_DEFAULT_SUBAGENTS:-1} node --env-file-if-exists=../../.env --env-file-if-exists=.env --import tsx --watch src/index.ts",
     "start": "node --env-file-if-exists=../../.env.production --env-file-if-exists=.env.production dist/index.js",
     "generate:openapi": "tsx scripts/generate-openapi.ts",
     "e2b:template": "node --env-file-if-exists=../../.env --env-file-if-exists=.env --import tsx scripts/build-e2b-template.ts",

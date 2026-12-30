@@ -55,7 +55,7 @@ describe('零配置（本地沙盒 + 演示模型）', () => {
     return buildChatApp({
       db,
       sandboxManager,
-      resolveModel,
+      resolveModel: (modelId) => resolveModel(undefined, modelId),
       userId: USER_ID,
       availableProviders,
     });

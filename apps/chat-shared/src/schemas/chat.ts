@@ -262,6 +262,12 @@ export const CreateConversationInputSchema = z
   })
   .openapi('CreateConversationInput');
 
+export const reasoningEffortSchema = z
+  .enum(['none', 'low', 'medium', 'high'])
+  .openapi('ReasoningEffort');
+
+export type ReasoningEffort = z.infer<typeof reasoningEffortSchema>;
+
 export const PostChatMessageInputSchema = z
   .object({
     text: z.string().min(1),
@@ -274,6 +280,10 @@ export const PostChatMessageInputSchema = z
      * 客户端不预判。
      */
     intent: z.enum(['queue', 'steer']).optional(),
+    /** 可选的模型 ID，必须位于 `GET /api/chat/config` 返回的 `availableModels` 内。 */
+    model: z.string().min(1).optional(),
+    /** 可选的思考强度；省略时交由模型或服务端默认值决定。 */
+    reasoningEffort: reasoningEffortSchema.optional(),
   })
   .openapi('PostChatMessageInput');
 
@@ -446,6 +456,10 @@ export const ChatConfigSchema = z
     defaultProvider: conversationProviderSchema,
     /** `demo` = 没配模型 key，用的是[演示模型](../../../../docs/terms.md)。 */
     model: z.enum(['deepseek', 'openai-compatible', 'demo']),
+    /** 服务端允许在 composer 中切换的模型 ID 列表（`demo` 模式省略）。 */
+    availableModels: z.array(z.string()).optional(),
+    /** 默认选中的模型 ID（`demo` 模式省略）。 */
+    defaultModel: z.string().optional(),
     /**
      * 有没有[集群控制台](../../../../docs/terms.md)。Node 版有；Cloudflare 版没有「节点」这回事，
      * 前端据此藏起入口。

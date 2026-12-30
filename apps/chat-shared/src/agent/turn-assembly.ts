@@ -33,12 +33,18 @@ import { hasConversationGrant } from './conversation-grants.js';
 import type { GithubApp, GithubRepoRef } from './github-app.js';
 import { GithubRepoForbiddenError, splitFullName } from './github-app.js';
 import { LocalWorkspaceTooLargeError } from './local-sandbox.js';
-import { resolveModelContextWindow } from './model.js';
+import {
+  REASONING_EFFORTS,
+  type ReasoningEffort,
+  resolveModelContextWindow,
+  type ResolveModelSelection,
+} from './model.js';
 import type { AcquireMode, SandboxManager } from './sandbox-manager.js';
 import {
   buildModelText,
   extractMentionedSkills,
   loadSkillsFromWorkspace,
+  mergePlatformSkills,
   toSkillSummaries,
 } from './skill-catalog.js';
 import type { Db } from './store.js';
@@ -124,7 +130,7 @@ export interface ChatTurnAssemblyDeps {
   /** 会话表与授权表所在的库：Node 版的共享库，Cloudflare 版的 D1。 */
   db: Db;
   sandboxManager: SandboxManager;
-  resolveModel: () => LanguageModel;
+  resolveModel: (selection?: ResolveModelSelection) => LanguageModel;
   /** 起轮时取安装令牌用。 */
   githubApp: GithubApp;
   /** telemetry 事件集成（透传给 core，逐 turn 的模型调用事件）。缺省 = 不采集。 */
@@ -440,6 +446,36 @@ export function createChatTurnAssembly(
     return row?.userId ?? '';
   }
 
+  /** 按父会话记住最近一次用户轮选择的模型与思考强度，供子代理、恢复轮与 `/compact` 继承。 */
+  const lastSelectionByConversation = new Map<string, ResolveModelSelection>();
+
+  function isReasoningEffort(value: unknown): value is ReasoningEffort {
+    if (typeof value !== 'string') {
+      return false;
+    }
+    return REASONING_EFFORTS.some((effort) => effort === value);
+  }
+
+  function extractRequestedSelection(
+    meta: JsonValue | undefined,
+  ): ResolveModelSelection {
+    if (meta === null || typeof meta !== 'object' || Array.isArray(meta)) {
+      return {};
+    }
+    const selection: ResolveModelSelection = {};
+    const rawModel = meta.model;
+    if (typeof rawModel === 'string') {
+      const trimmed = rawModel.trim();
+      if (trimmed.length > 0) {
+        selection.model = trimmed;
+      }
+    }
+    if (isReasoningEffort(meta.reasoningEffort)) {
+      selection.reasoningEffort = meta.reasoningEffort;
+    }
+    return selection;
+  }
+
   const prepareTurn: TurnPreparer = async ({
     conversationId,
     input,
@@ -460,7 +496,20 @@ export function createChatTurnAssembly(
       throw new Error(`Conversation ${rowConversationId} no longer exists.`);
     }
 
-    const model = deps.resolveModel();
+    const requestedSelection = extractRequestedSelection(input.meta);
+    let effectiveSelection: ResolveModelSelection;
+    if (subagent === undefined && input.text.trim().length > 0) {
+      // 普通用户轮直接覆盖记忆，确保切回「默认（auto）」时清除上一轮的思考强度。
+      lastSelectionByConversation.set(rowConversationId, requestedSelection);
+      effectiveSelection = requestedSelection;
+    } else {
+      const remembered = lastSelectionByConversation.get(rowConversationId);
+      effectiveSelection = {
+        ...remembered,
+        ...requestedSelection,
+      };
+    }
+    const model = deps.resolveModel(effectiveSelection);
     // [本地沙盒](../../../../docs/terms.md)没有 git：仓库与令牌这两个配置这一档不读，
     // 什么都没配也起得来。
     const usesGit = row.provider !== 'local';
@@ -601,10 +650,15 @@ export function createChatTurnAssembly(
     }
 
     const buildStopwatch = startStopwatch();
-    const [skills, subagents] = await Promise.all([
+    const [workspaceSkills, subagents] = await Promise.all([
       loadSkillsFromWorkspace(scanFs, log),
       loadSubagentsFromWorkspace(scanFs, log, env),
     ]);
+    // 平台内置 skill（含 deep-research）只注给父会话，避免子代理加载后递归派发。
+    const skills =
+      subagent === undefined ?
+        mergePlatformSkills(workspaceSkills)
+      : workspaceSkills;
     const subagentLimits = resolveSubagentLimits(env);
     if (subagent === undefined) {
       // 顺手刷新 [skill 清单](../../../../docs/terms.md)缓存——用户这一路让 agent 往

@@ -208,6 +208,7 @@ export type {
 } from './types/PostApiChatConversationsIdCompact.ts';
 export type {
   PostApiChatConversationsIdMessages202,
+  PostApiChatConversationsIdMessages400,
   PostApiChatConversationsIdMessages401,
   PostApiChatConversationsIdMessages404,
   PostApiChatConversationsIdMessages409,
@@ -301,6 +302,10 @@ export type { PushConfig } from './types/PushConfig.ts';
 export type { PushSubscribeInput } from './types/PushSubscribeInput.ts';
 export type { PushUnsubscribeInput } from './types/PushUnsubscribeInput.ts';
 export type { QueuedMessage } from './types/QueuedMessage.ts';
+export type {
+  ReasoningEffort,
+  ReasoningEffortEnumKey,
+} from './types/ReasoningEffort.ts';
 export type { RepoSelector } from './types/RepoSelector.ts';
 export type { SkillSummary } from './types/SkillSummary.ts';
 export type {
@@ -362,6 +367,7 @@ export { createConversationInputProviderEnum } from './types/CreateConversationI
 export { postApprovalInputBehaviorEnum } from './types/PostApprovalInput.ts';
 export { postChatMessageInputIntentEnum } from './types/PostChatMessageInput.ts';
 export { pushAckOkEnum } from './types/PushAck.ts';
+export { reasoningEffortEnum } from './types/ReasoningEffort.ts';
 export { startTurnAckModeEnum } from './types/StartTurnAck.ts';
 export { startTurnAckOkEnum } from './types/StartTurnAck.ts';
 export { subagentSummaryStatusEnum } from './types/SubagentSummary.ts';
@@ -514,6 +520,7 @@ export {
 } from './zod/postApiChatConversationsIdCompactSchema.ts';
 export {
   postApiChatConversationsIdMessages202Schema,
+  postApiChatConversationsIdMessages400Schema,
   postApiChatConversationsIdMessages401Schema,
   postApiChatConversationsIdMessages404Schema,
   postApiChatConversationsIdMessages409Schema,
@@ -603,6 +610,7 @@ export { pushConfigSchema } from './zod/pushConfigSchema.ts';
 export { pushSubscribeInputSchema } from './zod/pushSubscribeInputSchema.ts';
 export { pushUnsubscribeInputSchema } from './zod/pushUnsubscribeInputSchema.ts';
 export { queuedMessageSchema } from './zod/queuedMessageSchema.ts';
+export { reasoningEffortSchema } from './zod/reasoningEffortSchema.ts';
 export { repoSelectorSchema } from './zod/repoSelectorSchema.ts';
 export { skillSummarySchema } from './zod/skillSummarySchema.ts';
 export { startTurnAckSchema } from './zod/startTurnAckSchema.ts';
